@@ -144,9 +144,10 @@ export function Leaderboard() {
           </table>
           
           {stats.length === 0 && (
-            <div className="py-20 text-center">
-              <Loader2 className="w-8 h-8 text-slate-200 animate-spin mx-auto mb-4" />
-              <p className="text-xs font-bold text-slate-300 uppercase tracking-widest">Awaiting_Sufficient_Aggregate_Data</p>
+            <div className="py-20 text-center space-y-2">
+              <Trophy className="w-8 h-8 text-slate-200 mx-auto mb-3" />
+              <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">No Benchmark Evaluations Recorded Yet</p>
+              <p className="text-[11px] text-slate-400">Run pairwise evaluations in the Arena to populate model rankings.</p>
             </div>
           )}
         </div>

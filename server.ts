@@ -3,11 +3,8 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
-import fs from "fs";
 import helmet from "helmet";
-import rateLimit from "express-rate-limit";
-import { initializeApp } from "firebase/app";
-import { getFirestore, collection, getDocs, query, limit } from "firebase/firestore";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { evalCache } from "./src/server/evalCache.js";
 import { generateMockEvaluation, generateMockInference } from "./src/server/mockEngine.js";
 
@@ -15,6 +12,9 @@ dotenv.config();
 
 export const app = express();
 const PORT = 3000;
+
+// Trust the first reverse proxy hop (e.g. Cloud Run / Envoy) so req.ip reflects X-Forwarded-For
+app.set("trust proxy", 1);
 
 // SEC-013: Structured JSON logging function
 function logEvent(level: 'INFO' | 'WARN' | 'ERROR', message: string, metadata: Record<string, any> = {}) {
@@ -44,6 +44,22 @@ app.use(express.json({ limit: "1mb" }));
 // SEC-004: Implement rate limiting middleware (skip in test environment)
 const isTestEnv = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
+function extractClientIp(req: express.Request): string {
+  if (req.ip && req.ip !== req.socket?.remoteAddress) {
+    return req.ip;
+  }
+  const forwarded = req.headers.forwarded;
+  if (typeof forwarded === "string") {
+    const match = forwarded.match(/for=(?:"?\[?([^;\],"]+)\]?"?)/i);
+    if (match && match[1] && match[1] !== "unknown" && !match[1].startsWith("_")) {
+      const candidate = match[1].trim();
+      const colonCount = (candidate.match(/:/g) || []).length;
+      return colonCount === 1 ? candidate.replace(/:\d+$/, "") : candidate;
+    }
+  }
+  return req.ip || req.socket?.remoteAddress || "127.0.0.1";
+}
+
 const generalApiLimiter = isTestEnv
   ? (req: any, res: any, next: any) => next()
   : rateLimit({
@@ -51,6 +67,7 @@ const generalApiLimiter = isTestEnv
       max: 120, // 120 requests per minute
       standardHeaders: true,
       legacyHeaders: false,
+      keyGenerator: (req) => ipKeyGenerator(extractClientIp(req)),
       message: { error: "Too many requests. Please slow down and retry in a minute." }
     });
 
@@ -61,6 +78,7 @@ const aiEvaluationLimiter = isTestEnv
       max: 30, // 30 AI inference/eval requests per minute per IP
       standardHeaders: true,
       legacyHeaders: false,
+      keyGenerator: (req) => ipKeyGenerator(extractClientIp(req)),
       message: { error: "AI inference rate limit reached. Please wait a moment before running more evaluations." }
     });
 
@@ -91,22 +109,35 @@ app.post("/api/cache/clear", (req, res) => {
   res.json({ message: "Cache cleared successfully", stats: evalCache.getStats() });
 });
 
-// Load Firebase configuration securely on the server
-let serverDb: any = null;
-try {
-  const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-  if (fs.existsSync(configPath)) {
-    const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    const firebaseApp = initializeApp(firebaseConfig);
-    serverDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
-    logEvent("INFO", "Server-side Firebase initialized successfully", {
-      projectId: firebaseConfig.projectId
-    });
-  } else {
-    logEvent("WARN", "firebase-applet-config.json not found, server-side Firestore features disabled");
-  }
-} catch (error: any) {
-  logEvent("ERROR", "Failed to initialize server-side Firebase", { error: error?.message });
+// Anonymized in-memory model benchmark aggregator (populated by /api/evaluate)
+interface ModelAggregate {
+  wins: number;
+  losses: number;
+  ties: number;
+  totalConf: number;
+  maxConf: number;
+  count: number;
+}
+const leaderboardStatsMap: Record<string, ModelAggregate> = {};
+
+function recordLeaderboardEvaluation(judges: string[], winner: "A" | "B" | "Tie", confidence: number) {
+  if (!Array.isArray(judges)) return;
+  const safeConf = Number.isFinite(confidence) ? confidence : 0;
+  judges.forEach((model) => {
+    if (typeof model !== "string" || !model) return;
+    if (!leaderboardStatsMap[model]) {
+      leaderboardStatsMap[model] = { wins: 0, losses: 0, ties: 0, totalConf: 0, maxConf: 0, count: 0 };
+    }
+    const stats = leaderboardStatsMap[model];
+    stats.count++;
+    stats.totalConf += safeConf;
+    if (safeConf > stats.maxConf) stats.maxConf = safeConf;
+    if (winner === "Tie") {
+      stats.ties++;
+    } else if (winner === "A" || winner === "B") {
+      stats.wins++;
+    }
+  });
 }
 
 // SEC-003: Request authorization middleware
@@ -212,6 +243,7 @@ app.post("/api/evaluate", verifyAuthHeader, async (req, res) => {
     if (isMockRequested || (!GEMINI_API_KEY && req.headers["x-mock-fallback"] === "true")) {
       const mockResult = generateMockEvaluation({ variantA, variantB, rubric, hypothesis, models });
       evalCache.set(cacheKey, mockResult);
+      recordLeaderboardEvaluation(mockResult.judges, mockResult.winner, mockResult.confidence);
       res.setHeader("X-Cache", "MISS");
       return res.json({
         ...mockResult,
@@ -364,8 +396,9 @@ Evaluate these two variants based on the weighted rubric. Provide scores, a clea
       isMock: false
     };
 
-    // Store in cache
+    // Store in cache and record anonymized benchmark stats
     evalCache.set(cacheKey, evaluationResult);
+    recordLeaderboardEvaluation(activeModels, finalWinner, agreement);
     res.setHeader("X-Cache", "MISS");
 
     logEvent("INFO", "Evaluation completed successfully", {
@@ -439,61 +472,22 @@ app.post("/api/inference", verifyAuthHeader, async (req, res) => {
   }
 });
 
-// SEC-010: Server-Side Leaderboard Aggregation Endpoint with query limits
-app.get("/api/leaderboard", async (req, res) => {
-  try {
-    if (!serverDb) {
-      return res.status(503).json({ error: "Server-side database is currently unavailable." });
-    }
-
-    logEvent("INFO", "Executing leaderboard aggregation with query ceiling");
-    const experimentsRef = collection(serverDb, 'experiments');
-    // Enforce hard ceiling of 200 items to prevent memory exhaustion and DoS
-    const experimentsQuery = query(experimentsRef, limit(200));
-    const snapshot = await getDocs(experimentsQuery);
-    const experiments = snapshot.docs.map(doc => doc.data());
-
-    const statsMap: Record<string, { wins: number; losses: number; ties: number; totalConf: number; maxConf: number; count: number }> = {};
-
-    experiments.forEach(exp => {
-      const winner = exp.verdict?.winner;
-      const confidence = exp.verdict?.confidence || 0;
-      const judges = exp.judges || [];
-
-      judges.forEach((model: string) => {
-        if (!statsMap[model]) {
-          statsMap[model] = { wins: 0, losses: 0, ties: 0, totalConf: 0, maxConf: 0, count: 0 };
-        }
-        
-        const stats = statsMap[model];
-        stats.count++;
-        stats.totalConf += confidence;
-        if (confidence > stats.maxConf) stats.maxConf = confidence;
-
-        if (winner === 'Tie') {
-          stats.ties++;
-        } else if (winner === 'A' || winner === 'B') {
-          stats.wins++; 
-        }
-      });
-    });
-
-    const result = Object.entries(statsMap).map(([model, s]) => ({
+// Anonymized Server-Side Leaderboard Aggregation Endpoint
+app.get("/api/leaderboard", (req, res) => {
+  const result = Object.entries(leaderboardStatsMap)
+    .map(([model, s]) => ({
       modelName: model,
       totalEvaluations: s.count,
       wins: s.wins,
       losses: s.losses,
       ties: s.ties,
       winRate: s.count > 0 ? (s.wins / s.count) * 100 : 0,
-      averageConfidence: s.count > 0 ? (s.totalConf / s.count) : 0,
-      peakConfidence: s.maxConf
-    })).sort((a, b) => b.winRate - a.winRate);
+      averageConfidence: s.count > 0 ? s.totalConf / s.count : 0,
+      peakConfidence: s.maxConf,
+    }))
+    .sort((a, b) => b.winRate - a.winRate);
 
-    res.json(result);
-  } catch (error: any) {
-    logEvent("ERROR", "Leaderboard aggregation failure", { error: error?.message });
-    res.status(500).json({ error: "Failed to aggregate leaderboard statistics." });
-  }
+  res.json(result);
 });
 
 // Start express server with Vite integrated when running standalone

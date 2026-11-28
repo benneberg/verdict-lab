@@ -219,4 +219,33 @@ describe('Express API Gateway Integration Tests', () => {
       expect(clearRes.body.stats.size).toBe(0);
     });
   });
+
+  describe('GET /api/leaderboard & Reverse Proxy Headers', () => {
+    it('should return 200 OK with aggregated leaderboard stats without permission errors', async () => {
+      await request(app)
+        .post('/api/evaluate')
+        .send({
+          variantA: 'Concise structured summary',
+          variantB: 'Verbose unstructured text',
+          models: ['gemini-3.5-flash'],
+          mockMode: true,
+        });
+
+      const res = await request(app).get('/api/leaderboard');
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.body)).toBe(true);
+      expect(res.body.length).toBeGreaterThanOrEqual(1);
+      expect(res.body[0]).toHaveProperty('modelName');
+      expect(res.body[0]).toHaveProperty('winRate');
+    });
+
+    it('should safely accept X-Forwarded-For and Forwarded proxy headers', async () => {
+      const res = await request(app)
+        .get('/api/health')
+        .set('X-Forwarded-For', '203.0.113.42')
+        .set('Forwarded', 'for=203.0.113.42;proto=https');
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('ok');
+    });
+  });
 });
