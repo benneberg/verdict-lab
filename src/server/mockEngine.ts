@@ -1,9 +1,12 @@
+import type { TiebreakerStrategy } from "./evalCache.js";
+
 export interface MockEvaluationParams {
   variantA: string;
   variantB: string;
   rubric?: Record<string, { max: number; weight: number }>;
   hypothesis?: string;
   models?: string[];
+  tiebreakerStrategy?: TiebreakerStrategy;
 }
 
 /**
@@ -11,11 +14,17 @@ export interface MockEvaluationParams {
  * without requiring external LLM API calls.
  */
 export function generateMockEvaluation(params: MockEvaluationParams) {
-  const { variantA, variantB, rubric = {}, hypothesis = "General Quality Assessment", models = ["gemini-3.5-flash"] } = params;
+  const {
+    variantA,
+    variantB,
+    rubric = {},
+    hypothesis = "General Quality Assessment",
+    models = ["gemini-3.5-flash"],
+    tiebreakerStrategy = "keep_tie",
+  } = params;
 
-  const activeModels = (Array.isArray(models) ? models.slice(0, 3) : ["gemini-3.5-flash"]);
+  const activeModels = Array.isArray(models) && models.length > 0 ? models.slice(0, 3) : ["gemini-3.5-flash"];
 
-  // Calculate heuristic metrics based on text attributes
   const lengthA = variantA.length;
   const lengthB = variantB.length;
   const hasFormattingA = /[-*#>`]/.test(variantA);
@@ -42,14 +51,13 @@ export function generateMockEvaluation(params: MockEvaluationParams) {
       const weight = config.weight || 1;
       totalWeight += weight;
 
-      // Base heuristic scoring
       let scoreA = max * 0.75;
       let scoreB = max * 0.75;
 
       const lowerMetric = metricName.toLowerCase();
       if (lowerMetric.includes("concise") || lowerMetric.includes("brevity")) {
-        scoreA += (lengthA < lengthB ? 1.5 : -0.5);
-        scoreB += (lengthB < lengthA ? 1.5 : -0.5);
+        scoreA += lengthA < lengthB ? 1.5 : -0.5;
+        scoreB += lengthB < lengthA ? 1.5 : -0.5;
       } else if (lowerMetric.includes("structure") || lowerMetric.includes("format") || lowerMetric.includes("clarity")) {
         scoreA += hasFormattingA ? 1.5 : -0.5;
         scoreB += hasFormattingB ? 1.5 : -0.5;
@@ -58,7 +66,6 @@ export function generateMockEvaluation(params: MockEvaluationParams) {
         scoreB += wordsB >= 20 ? 1.2 : -0.8;
       }
 
-      // Clamp within 1.0 to max
       scoreA = Math.max(1, Math.min(max, Number(scoreA.toFixed(1))));
       scoreB = Math.max(1, Math.min(max, Number(scoreB.toFixed(1))));
 
@@ -85,18 +92,63 @@ export function generateMockEvaluation(params: MockEvaluationParams) {
   }
 
   const tally = {
-    A: winner === "A" ? activeModels.length : (winner === "Tie" ? 0 : 0),
-    B: winner === "B" ? activeModels.length : (winner === "Tie" ? 0 : 0),
-    Tie: winner === "Tie" ? activeModels.length : 0
+    A: winner === "A" ? activeModels.length : 0,
+    B: winner === "B" ? activeModels.length : 0,
+    Tie: winner === "Tie" ? activeModels.length : 0,
   };
 
-  // If multiple judges, provide slight variation in tally for realism
   if (activeModels.length === 3 && winner !== "Tie") {
     tally[winner] = 2;
     tally[winner === "A" ? "B" : "A"] = 1;
   }
 
-  const confidence = Number((Math.max(tally.A, tally.B, tally.Tie) / activeModels.length).toFixed(2));
+  let tiebreakerApplied:
+    | {
+        strategy: TiebreakerStrategy;
+        resolvedBy: string;
+        originalTally: { A: number; B: number; Tie: number };
+      }
+    | undefined;
+  let tiebreakerNote = "";
+  const finalJudges = [...activeModels];
+
+  if (winner === "Tie" && tiebreakerStrategy !== "keep_tie") {
+    const originalTally = { ...tally };
+    if (tiebreakerStrategy === "weighted_rubric") {
+      if (normalizedScoreA >= normalizedScoreB) {
+        winner = normalizedScoreA === normalizedScoreB && lengthA === lengthB ? "Tie" : "A";
+        if (normalizedScoreA === normalizedScoreB && lengthA !== lengthB) {
+          winner = lengthA <= lengthB ? "A" : "B";
+        }
+      } else {
+        winner = "B";
+      }
+      if (winner !== "Tie") {
+        tiebreakerApplied = {
+          strategy: "weighted_rubric",
+          resolvedBy: "Weighted Rubric Score Delta",
+          originalTally,
+        };
+        tiebreakerNote = `\n\n[Tiebreaker (Weighted Rubric)]: Split consensus resolved in favor of Variant ${winner} based on weighted metric totals (${(normalizedScoreA * 100).toFixed(1)}% vs ${(normalizedScoreB * 100).toFixed(1)}%).`;
+      }
+    } else if (tiebreakerStrategy === "escalate_pro") {
+      const escalationModel = "gemini-3.1-pro-preview";
+      winner = normalizedScoreA >= normalizedScoreB ? "A" : "B";
+      tally[winner] += 1;
+      if (!finalJudges.includes(escalationModel)) {
+        finalJudges.push(escalationModel);
+      }
+      tiebreakerApplied = {
+        strategy: "escalate_pro",
+        resolvedBy: `${escalationModel} (Simulation Escalation)`,
+        originalTally,
+      };
+      tiebreakerNote = `\n\n[Tiebreaker Judge (${escalationModel} Simulation)]: Escalation panel broke deadlock in favor of Variant ${winner} after secondary rubric audit.`;
+    }
+  }
+
+  const totalVotes = tally.A + tally.B + tally.Tie || activeModels.length;
+  const confidence = Number((Math.max(tally.A, tally.B, tally.Tie) / totalVotes).toFixed(2));
 
   const bias_flags: string[] = [];
   if (Math.abs(lengthA - lengthB) > 300) {
@@ -106,15 +158,18 @@ export function generateMockEvaluation(params: MockEvaluationParams) {
     bias_flags.push("Structural Markdown Asymmetry");
   }
 
-  const reasoning = activeModels.map((m) => {
-    if (winner === "A") {
-      return `[Judge ${m} (Simulation)]: Variant A demonstrated superior alignment with the hypothesis ("${hypothesis}"). It exhibited stronger adherence to rubric criteria with a weighted performance score of ${(normalizedScoreA * 100).toFixed(0)}%.`;
-    } else if (winner === "B") {
-      return `[Judge ${m} (Simulation)]: Variant B was evaluated as more effective against the stated hypothesis ("${hypothesis}"). It demonstrated higher structural clarity and rubric score of ${(normalizedScoreB * 100).toFixed(0)}%.`;
-    } else {
-      return `[Judge ${m} (Simulation)]: Both variants achieved comparable rubric evaluations (${(normalizedScoreA * 100).toFixed(0)}% vs ${(normalizedScoreB * 100).toFixed(0)}%). No clear statistical divergence detected.`;
-    }
-  }).join("\n\n");
+  const reasoning =
+    activeModels
+      .map((m) => {
+        if (winner === "A") {
+          return `[Judge ${m} (Simulation)]: Variant A demonstrated superior alignment with the hypothesis ("${hypothesis}"). It exhibited stronger adherence to rubric criteria with a weighted performance score of ${(normalizedScoreA * 100).toFixed(0)}%.`;
+        } else if (winner === "B") {
+          return `[Judge ${m} (Simulation)]: Variant B was evaluated as more effective against the stated hypothesis ("${hypothesis}"). It demonstrated higher structural clarity and rubric score of ${(normalizedScoreB * 100).toFixed(0)}%.`;
+        } else {
+          return `[Judge ${m} (Simulation)]: Both variants achieved comparable rubric evaluations (${(normalizedScoreA * 100).toFixed(0)}% vs ${(normalizedScoreB * 100).toFixed(0)}%). No clear statistical divergence detected.`;
+        }
+      })
+      .join("\n\n") + tiebreakerNote;
 
   return {
     winner,
@@ -122,12 +177,13 @@ export function generateMockEvaluation(params: MockEvaluationParams) {
     majority_vote_tally: tally,
     scores: {
       A: scoresA,
-      B: scoresB
+      B: scoresB,
     },
     bias_flags,
     reasoning,
     inter_rater_reliability: confidence,
-    judges: activeModels,
+    judges: finalJudges,
+    tiebreakerApplied,
     isMock: true,
   };
 }
@@ -142,7 +198,7 @@ export function generateMockInference(prompt: string, systemInstruction?: string
 Generated in response to prompt:
 > "${preview}"
 
-${systemInstruction ? `*Configured Persona*: ${systemInstruction}\n\n` : ''}### Analytical Overview
+${systemInstruction ? `*Configured Persona*: ${systemInstruction}\n\n` : ""}### Analytical Overview
 - **Key Insight**: The provided inputs indicate a target prompt variation under evaluation.
 - **Synthesized Output**: High-quality structured simulation response meeting standard schema expectations.
 - **Execution Mode**: Local Offline Mock (Zero LLM API Quota Consumed).`;

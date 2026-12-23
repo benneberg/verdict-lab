@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
+export type TiebreakerStrategy = 'keep_tie' | 'weighted_rubric' | 'escalate_pro';
+
 interface UserProfile {
   id: string;
   email: string;
@@ -17,6 +19,8 @@ interface AppState {
   mockMode: boolean;
   toggleMockMode: () => void;
   setMockMode: (val: boolean) => void;
+  tiebreakerStrategy: TiebreakerStrategy;
+  setTiebreakerStrategy: (strategy: TiebreakerStrategy) => void;
 }
 
 export const useStore = create<AppState>()(
@@ -29,12 +33,15 @@ export const useStore = create<AppState>()(
       mockMode: false,
       toggleMockMode: () => set((state) => ({ mockMode: !state.mockMode })),
       setMockMode: (val) => set({ mockMode: val }),
+      tiebreakerStrategy: 'keep_tie',
+      setTiebreakerStrategy: (tiebreakerStrategy) => set({ tiebreakerStrategy }),
     }),
     {
       name: 'verdict-lab-storage',
-      // Persist mockMode preference safely while excluding sensitive auth objects
+      // Persist UI preferences safely while excluding sensitive auth objects
       partialize: (state) => ({
         mockMode: state.mockMode,
+        tiebreakerStrategy: state.tiebreakerStrategy,
       }),
     }
   )

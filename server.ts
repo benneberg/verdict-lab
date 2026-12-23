@@ -5,7 +5,7 @@ import { GoogleGenAI, Type } from "@google/genai";
 import dotenv from "dotenv";
 import helmet from "helmet";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
-import { evalCache } from "./src/server/evalCache.js";
+import { evalCache, type TiebreakerStrategy } from "./src/server/evalCache.js";
 import { generateMockEvaluation, generateMockInference } from "./src/server/mockEngine.js";
 
 dotenv.config();
@@ -13,21 +13,30 @@ dotenv.config();
 export const app = express();
 const PORT = 3000;
 
+const VALID_TIEBREAKERS: TiebreakerStrategy[] = ["keep_tie", "weighted_rubric", "escalate_pro"];
+const ESCALATION_JUDGE_MODEL = "gemini-3.1-pro-preview";
+
 // Trust the first reverse proxy hop (e.g. Cloud Run / Envoy) so req.ip reflects X-Forwarded-For
 app.set("trust proxy", 1);
 
-// SEC-013: Structured JSON logging function
-function logEvent(level: 'INFO' | 'WARN' | 'ERROR', message: string, metadata: Record<string, any> = {}) {
+function logEvent(level: "INFO" | "WARN" | "ERROR", message: string, metadata: Record<string, any> = {}) {
   const entry = {
     timestamp: new Date().toISOString(),
     level,
     message,
-    ...metadata
+    ...metadata,
   };
   console.log(JSON.stringify(entry));
 }
 
-// SEC-008: Configure Helmet security headers
+function createGenAIClient(apiKey: string) {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+  });
+}
+
+// Configure Helmet security headers
 app.use(
   helmet({
     contentSecurityPolicy: false, // Allows Vite development workflow and embedded iframe preview
@@ -38,10 +47,10 @@ app.use(
   })
 );
 
-// SEC-005: Restrict request payload size
+// Restrict request payload size
 app.use(express.json({ limit: "1mb" }));
 
-// SEC-004: Implement rate limiting middleware (skip in test environment)
+// Rate limiting middleware (skip in test environment)
 const isTestEnv = process.env.NODE_ENV === "test" || process.env.VITEST === "true";
 
 function extractClientIp(req: express.Request): string {
@@ -63,50 +72,53 @@ function extractClientIp(req: express.Request): string {
 const generalApiLimiter = isTestEnv
   ? (req: any, res: any, next: any) => next()
   : rateLimit({
-      windowMs: 60 * 1000, // 1 minute
-      max: 120, // 120 requests per minute
+      windowMs: 60 * 1000,
+      max: 120,
       standardHeaders: true,
       legacyHeaders: false,
       keyGenerator: (req) => ipKeyGenerator(extractClientIp(req)),
-      message: { error: "Too many requests. Please slow down and retry in a minute." }
+      message: { error: "Too many requests. Please slow down and retry in a minute." },
     });
 
 const aiEvaluationLimiter = isTestEnv
   ? (req: any, res: any, next: any) => next()
   : rateLimit({
-      windowMs: 60 * 1000, // 1 minute
-      max: 30, // 30 AI inference/eval requests per minute per IP
+      windowMs: 60 * 1000,
+      max: 30,
       standardHeaders: true,
       legacyHeaders: false,
       keyGenerator: (req) => ipKeyGenerator(extractClientIp(req)),
-      message: { error: "AI inference rate limit reached. Please wait a moment before running more evaluations." }
+      message: { error: "AI inference rate limit reached. Please wait a moment before running more evaluations." },
     });
 
 app.use("/api/", generalApiLimiter);
 app.use("/api/evaluate", aiEvaluationLimiter);
 app.use("/api/inference", aiEvaluationLimiter);
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-
 // Health Check Endpoint
-app.get("/api/health", (req, res) => {
+app.get("/api/health", async (req, res) => {
+  const stats = await evalCache.getStatsAsync();
   res.json({
     status: "ok",
     environment: process.env.NODE_ENV || "development",
-    hasApiKey: Boolean(GEMINI_API_KEY),
-    cacheSize: evalCache.getStats().size
+    hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+    cacheSize: stats.size,
+    cacheBackend: stats.backend,
+    redisConnected: stats.redisConnected,
   });
 });
 
 // Cache Telemetry & Invalidation Endpoints
-app.get("/api/cache/stats", (req, res) => {
-  res.json(evalCache.getStats());
+app.get("/api/cache/stats", async (req, res) => {
+  const stats = await evalCache.getStatsAsync();
+  res.json(stats);
 });
 
-app.post("/api/cache/clear", (req, res) => {
-  evalCache.clear();
+app.post("/api/cache/clear", async (req, res) => {
+  await evalCache.clearAsync();
   logEvent("INFO", "Evaluation cache cleared");
-  res.json({ message: "Cache cleared successfully", stats: evalCache.getStats() });
+  const stats = await evalCache.getStatsAsync();
+  res.json({ message: "Cache cleared successfully", stats });
 });
 
 // Anonymized in-memory model benchmark aggregator (populated by /api/evaluate)
@@ -140,24 +152,12 @@ function recordLeaderboardEvaluation(judges: string[], winner: "A" | "B" | "Tie"
   });
 }
 
-// SEC-003: Request authorization middleware
-function verifyAuthHeader(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const authHeader = req.headers.authorization || req.headers["x-user-id"];
-  if (!authHeader && !isTestEnv) {
-    logEvent("WARN", "Unauthenticated request to protected endpoint", {
-      path: req.path,
-      ip: req.ip
-    });
-  }
-  next();
-}
-
-// SEC-005: Input validation helper for evaluate request
+// Input validation helper for evaluate request
 function validateEvaluateBody(body: any): { valid: boolean; error?: string } {
   if (!body || typeof body !== "object") {
     return { valid: false, error: "Request body must be a JSON object" };
   }
-  const { variantA, variantB, rubric, hypothesis } = body;
+  const { variantA, variantB, rubric, hypothesis, tiebreakerStrategy } = body;
 
   if (typeof variantA !== "string" || variantA.trim().length === 0) {
     return { valid: false, error: "variantA is required and must be a non-empty string" };
@@ -177,6 +177,13 @@ function validateEvaluateBody(body: any): { valid: boolean; error?: string } {
     return { valid: false, error: "hypothesis must be a string up to 5,000 characters" };
   }
 
+  if (tiebreakerStrategy !== undefined && !VALID_TIEBREAKERS.includes(tiebreakerStrategy)) {
+    return {
+      valid: false,
+      error: `Invalid tiebreakerStrategy. Must be one of: ${VALID_TIEBREAKERS.join(", ")}`,
+    };
+  }
+
   if (rubric && typeof rubric === "object") {
     const keys = Object.keys(rubric);
     if (keys.length > 15) {
@@ -184,7 +191,7 @@ function validateEvaluateBody(body: any): { valid: boolean; error?: string } {
     }
     for (const key of keys) {
       const metric = rubric[key];
-      if (typeof metric !== "object" || typeof metric.max !== "number" || typeof metric.weight !== "number") {
+      if (typeof metric !== "object" || metric === null || typeof metric.max !== "number" || typeof metric.weight !== "number") {
         return { valid: false, error: `Invalid rubric structure for metric: ${key}` };
       }
     }
@@ -193,7 +200,7 @@ function validateEvaluateBody(body: any): { valid: boolean; error?: string } {
   return { valid: true };
 }
 
-// SEC-005: Input validation helper for inference request
+// Input validation helper for inference request
 function validateInferenceBody(body: any): { valid: boolean; error?: string } {
   if (!body || typeof body !== "object") {
     return { valid: false, error: "Request body must be a JSON object" };
@@ -214,52 +221,107 @@ function validateInferenceBody(body: any): { valid: boolean; error?: string } {
   return { valid: true };
 }
 
-// API routes for secure Gemini invocation & consensus evaluation
-app.post("/api/evaluate", verifyAuthHeader, async (req, res) => {
+function computeWeightedRubricTotals(
+  avgScores: { A: Record<string, number>; B: Record<string, number> },
+  rubric: Record<string, { max?: number; weight?: number }> = {}
+): { totalA: number; totalB: number } {
+  const rubricKeys = Object.keys(rubric || {});
+  if (rubricKeys.length === 0) {
+    const sumA = Object.values(avgScores.A).reduce((s, n) => s + (Number(n) || 0), 0);
+    const sumB = Object.values(avgScores.B).reduce((s, n) => s + (Number(n) || 0), 0);
+    return { totalA: sumA, totalB: sumB };
+  }
+
+  let totalA = 0;
+  let totalB = 0;
+  let totalWeight = 0;
+  for (const key of rubricKeys) {
+    const cfg = rubric[key] || {};
+    const max = cfg.max && cfg.max > 0 ? cfg.max : 10;
+    const weight = cfg.weight && cfg.weight > 0 ? cfg.weight : 1;
+    totalWeight += weight;
+    totalA += ((Number(avgScores.A[key]) || 0) / max) * weight;
+    totalB += ((Number(avgScores.B[key]) || 0) / max) * weight;
+  }
+
+  if (totalWeight > 0) {
+    return { totalA: totalA / totalWeight, totalB: totalB / totalWeight };
+  }
+  return { totalA, totalB };
+}
+
+// API routes for Gemini invocation & consensus evaluation
+app.post("/api/evaluate", async (req, res) => {
   try {
     const validation = validateEvaluateBody(req.body);
     if (!validation.valid) {
       return res.status(400).json({ error: validation.error });
     }
 
-    const { variantA, variantB, rubric, hypothesis, models = ["gemini-3.5-flash"], bypassCache = false, mockMode = false } = req.body;
+    const {
+      variantA,
+      variantB,
+      rubric,
+      hypothesis,
+      models = ["gemini-3.5-flash"],
+      bypassCache = false,
+      mockMode = false,
+      tiebreakerStrategy = "keep_tie",
+    } = req.body;
+
     const isMockRequested = mockMode || req.headers["x-mock-mode"] === "true" || req.query.mock === "true";
     const shouldBypassCache = bypassCache || req.headers["x-bypass-cache"] === "true";
+    const apiKey = process.env.GEMINI_API_KEY;
 
-    // 1. Check Evaluation Cache
-    const cacheKey = evalCache.generateKey({ variantA, variantB, rubric, hypothesis, models });
+    // 1. Check Evaluation Cache (Redis when connected, else in-memory LRU)
+    const cacheKey = evalCache.generateKey({
+      variantA,
+      variantB,
+      rubric,
+      hypothesis,
+      models,
+      tiebreakerStrategy,
+    });
+
     if (!shouldBypassCache) {
-      const cachedResult = evalCache.get<Record<string, any>>(cacheKey);
+      const cachedResult = await evalCache.getAsync<Record<string, any>>(cacheKey);
       if (cachedResult) {
         res.setHeader("X-Cache", "HIT");
         return res.json({
           ...cachedResult,
-          cached: true
+          cached: true,
         });
       }
     }
 
     // 2. Handle Mock / Offline Mode
-    if (isMockRequested || (!GEMINI_API_KEY && req.headers["x-mock-fallback"] === "true")) {
-      const mockResult = generateMockEvaluation({ variantA, variantB, rubric, hypothesis, models });
-      evalCache.set(cacheKey, mockResult);
+    if (isMockRequested || (!apiKey && req.headers["x-mock-fallback"] === "true")) {
+      const mockResult = generateMockEvaluation({
+        variantA,
+        variantB,
+        rubric,
+        hypothesis,
+        models,
+        tiebreakerStrategy,
+      });
+      await evalCache.setAsync(cacheKey, mockResult);
       recordLeaderboardEvaluation(mockResult.judges, mockResult.winner, mockResult.confidence);
       res.setHeader("X-Cache", "MISS");
       return res.json({
         ...mockResult,
-        cached: false
+        cached: false,
       });
     }
 
-    if (!GEMINI_API_KEY) {
+    if (!apiKey) {
       logEvent("ERROR", "GEMINI_API_KEY missing from environment configuration");
-      return res.status(500).json({ 
-        error: "Evaluation engine is currently unavailable. No API key configured. Enable Mock Mode for offline demonstrations." 
+      return res.status(500).json({
+        error: "Evaluation engine is currently unavailable. No API key configured. Enable Mock Mode for offline demonstrations.",
       });
     }
 
-    const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
-    
+    const ai = createGenAIClient(apiKey);
+
     const metricsList = Object.entries(rubric || {})
       .map(([k, v]: [string, any]) => `- ${k} (Max: ${v.max}, Weight: ${v.weight})`)
       .join("\n");
@@ -272,7 +334,7 @@ STRATEGY:
 2. POSITION BIAS: Be aware that you might favor the first response you read. Read both critically twice.
 3. VERBOSITY BIAS: Do not give higher scores to longer answers if the content is fluff.
 
-Hypothesis being tested: ${hypothesis || 'Comparative Behavioral Assessment'}
+Hypothesis being tested: ${hypothesis || "Comparative Behavioral Assessment"}
 
 Rubric:
 ${metricsList}
@@ -297,28 +359,29 @@ Evaluate these two variants based on the weighted rubric. Provide scores, a clea
           type: Type.OBJECT,
           properties: {
             A: { type: Type.OBJECT },
-            B: { type: Type.OBJECT }
+            B: { type: Type.OBJECT },
           },
-          required: ["A", "B"]
+          required: ["A", "B"],
         },
         bias_flags: { type: Type.ARRAY, items: { type: Type.STRING } },
-        reasoning: { type: Type.STRING }
+        reasoning: { type: Type.STRING },
       },
-      required: ["winner", "confidence", "scores", "bias_flags", "reasoning"]
+      required: ["winner", "confidence", "scores", "bias_flags", "reasoning"],
     };
 
-    // Filter prohibited models to use valid ones
-    const activeModels = (Array.isArray(models) ? models.slice(0, 3) : ["gemini-3.5-flash"]).map((m: string) => {
-      if (m.includes("1.5-pro") || m.includes("1.5-flash") || m === "gemini-pro") {
-        return "gemini-3.1-pro-preview";
+    const activeModels = (Array.isArray(models) && models.length > 0 ? models.slice(0, 3) : ["gemini-3.5-flash"]).map(
+      (m: string) => {
+        if (m.includes("1.5-pro") || m.includes("1.5-flash") || m === "gemini-pro") {
+          return "gemini-3.1-pro-preview";
+        }
+        if (m === "gemini-3-flash-preview") {
+          return "gemini-3.5-flash";
+        }
+        return m;
       }
-      if (m === "gemini-3-flash-preview") {
-        return "gemini-3.5-flash";
-      }
-      return m;
-    });
+    );
 
-    logEvent("INFO", "Initiating evaluation judges", { judges: activeModels });
+    logEvent("INFO", "Initiating evaluation judges", { judges: activeModels, tiebreakerStrategy });
 
     const judgePromises = activeModels.map(async (model: string) => {
       try {
@@ -328,61 +391,132 @@ Evaluate these two variants based on the weighted rubric. Provide scores, a clea
           config: {
             systemInstruction,
             responseMimeType: "application/json",
-            responseSchema: evaluationSchema as any
-          }
+            responseSchema: evaluationSchema as any,
+          },
         });
-        return JSON.parse(response.text || "{}");
+        const parsed = JSON.parse(response.text || "{}");
+        return { model, result: parsed };
       } catch (e: any) {
         logEvent("WARN", `Judge ${model} execution error`, { error: e?.message });
         return null;
       }
     });
 
-    const rawResults = (await Promise.all(judgePromises)).filter(Boolean);
-    
-    if (rawResults.length === 0) {
+    const rawEntries = (await Promise.all(judgePromises)).filter(
+      (entry): entry is { model: string; result: any } => entry !== null
+    );
+
+    if (rawEntries.length === 0) {
       logEvent("ERROR", "All evaluation judges failed to return valid outputs");
       return res.status(502).json({ error: "The evaluation judges were unable to reach a decision. Please retry." });
     }
 
     // Aggregate results (Majority Vote & Score Averaging)
     const tally = { A: 0, B: 0, Tie: 0 };
-    const avgScores: any = { A: {}, B: {} };
+    const avgScores: { A: Record<string, number>; B: Record<string, number> } = { A: {}, B: {} };
     const allBiasFlags = new Set<string>();
+    const respondingModels: string[] = [];
     let compositeReasoning = "";
 
-    rawResults.forEach((result: any, idx: number) => {
-      const winner = result.winner || "Tie";
-      tally[winner as keyof typeof tally]++;
-      
+    rawEntries.forEach(({ model, result }) => {
+      respondingModels.push(model);
+      const rawWinner = result.winner === "A" || result.winner === "B" || result.winner === "Tie" ? result.winner : "Tie";
+      tally[rawWinner]++;
+
       if (Array.isArray(result.bias_flags)) {
         result.bias_flags.forEach((f: string) => allBiasFlags.add(f));
       }
-      compositeReasoning += `[Judge ${activeModels[idx]}]: ${result.reasoning || "No reasoning provided."}\n\n`;
-      
-      // Sum scores for averaging
-      ['A', 'B'].forEach(v => {
-        if (result.scores && result.scores[v]) {
-          Object.entries(result.scores[v]).forEach(([metric, score]) => {
-            avgScores[v][metric] = (avgScores[v][metric] || 0) + Number(score);
+      compositeReasoning += `[Judge ${model}]: ${result.reasoning || "No reasoning provided."}\n\n`;
+
+      ["A", "B"].forEach((v) => {
+        const key = v as "A" | "B";
+        if (result.scores && result.scores[key]) {
+          Object.entries(result.scores[key]).forEach(([metric, score]) => {
+            avgScores[key][metric] = (avgScores[key][metric] || 0) + Number(score);
           });
         }
       });
     });
 
-    // Final averaging
-    ['A', 'B'].forEach(v => {
-      Object.keys(avgScores[v]).forEach(metric => {
-        avgScores[v][metric] = Number((avgScores[v][metric] / rawResults.length).toFixed(2));
+    ["A", "B"].forEach((v) => {
+      const key = v as "A" | "B";
+      Object.keys(avgScores[key]).forEach((metric) => {
+        avgScores[key][metric] = Number((avgScores[key][metric] / rawEntries.length).toFixed(2));
       });
     });
 
-    // Calculate Winner based on Tally
     let finalWinner: "A" | "B" | "Tie" = "Tie";
     if (tally.A > tally.B && tally.A > tally.Tie) finalWinner = "A";
     else if (tally.B > tally.A && tally.B > tally.Tie) finalWinner = "B";
 
-    const agreement = Math.max(tally.A, tally.B, tally.Tie) / rawResults.length;
+    let tiebreakerApplied:
+      | {
+          strategy: TiebreakerStrategy;
+          resolvedBy: string;
+          originalTally: { A: number; B: number; Tie: number };
+        }
+      | undefined;
+
+    // Configurable Tiebreaker Resolution when consensus yields a Tie
+    if (finalWinner === "Tie" && tiebreakerStrategy !== "keep_tie") {
+      const originalTally = { ...tally };
+
+      if (tiebreakerStrategy === "weighted_rubric") {
+        const { totalA, totalB } = computeWeightedRubricTotals(avgScores, rubric);
+        if (totalA > totalB) {
+          finalWinner = "A";
+        } else if (totalB > totalA) {
+          finalWinner = "B";
+        }
+
+        if (finalWinner !== "Tie") {
+          tiebreakerApplied = {
+            strategy: "weighted_rubric",
+            resolvedBy: "Weighted Rubric Score Delta",
+            originalTally,
+          };
+          compositeReasoning += `[Tiebreaker (Weighted Rubric)]: Split consensus resolved in favor of Variant ${finalWinner} (${totalA.toFixed(3)} vs ${totalB.toFixed(3)}).\n\n`;
+        }
+      } else if (tiebreakerStrategy === "escalate_pro") {
+        try {
+          logEvent("INFO", "Consensus yielded tie; invoking escalation judge", { model: ESCALATION_JUDGE_MODEL });
+          const escalationResponse = await ai.models.generateContent({
+            model: ESCALATION_JUDGE_MODEL,
+            contents: prompt,
+            config: {
+              systemInstruction: `${systemInstruction}\n\nTIEBREAKER DIRECTIVE: Primary judges were deadlocked. Choose the single stronger variant ("A" or "B") unless quality is strictly indistinguishable.`,
+              responseMimeType: "application/json",
+              responseSchema: evaluationSchema as any,
+            },
+          });
+          const escalationParsed = JSON.parse(escalationResponse.text || "{}");
+          const escalatedWinner = escalationParsed.winner;
+          if (escalatedWinner === "A" || escalatedWinner === "B") {
+            finalWinner = escalatedWinner;
+            tally[escalatedWinner]++;
+            if (!respondingModels.includes(ESCALATION_JUDGE_MODEL)) {
+              respondingModels.push(ESCALATION_JUDGE_MODEL);
+            }
+            if (Array.isArray(escalationParsed.bias_flags)) {
+              escalationParsed.bias_flags.forEach((f: string) => allBiasFlags.add(f));
+            }
+            tiebreakerApplied = {
+              strategy: "escalate_pro",
+              resolvedBy: `${ESCALATION_JUDGE_MODEL} (Escalation Judge)`,
+              originalTally,
+            };
+            compositeReasoning += `[Tiebreaker Judge (${ESCALATION_JUDGE_MODEL})]: ${escalationParsed.reasoning || `Resolved deadlock in favor of Variant ${escalatedWinner}.`}\n\n`;
+          }
+        } catch (escalationError: any) {
+          logEvent("WARN", "Escalation tiebreaker judge failed; keeping consensus Tie", {
+            error: escalationError?.message,
+          });
+        }
+      }
+    }
+
+    const totalVotes = tally.A + tally.B + tally.Tie || rawEntries.length;
+    const agreement = Number((Math.max(tally.A, tally.B, tally.Tie) / totalVotes).toFixed(4));
 
     const evaluationResult = {
       winner: finalWinner,
@@ -392,33 +526,32 @@ Evaluate these two variants based on the weighted rubric. Provide scores, a clea
       bias_flags: Array.from(allBiasFlags),
       reasoning: compositeReasoning.trim(),
       inter_rater_reliability: agreement,
-      judges: activeModels,
-      isMock: false
+      judges: respondingModels,
+      tiebreakerApplied,
+      isMock: false,
     };
 
-    // Store in cache and record anonymized benchmark stats
-    evalCache.set(cacheKey, evaluationResult);
-    recordLeaderboardEvaluation(activeModels, finalWinner, agreement);
+    await evalCache.setAsync(cacheKey, evaluationResult);
+    recordLeaderboardEvaluation(respondingModels, finalWinner, agreement);
     res.setHeader("X-Cache", "MISS");
 
     logEvent("INFO", "Evaluation completed successfully", {
       winner: finalWinner,
-      confidence: agreement
+      confidence: agreement,
+      tiebreakerApplied: tiebreakerApplied?.strategy,
     });
 
     res.json({
       ...evaluationResult,
-      cached: false
+      cached: false,
     });
-
   } catch (error: any) {
-    // SEC-012: Sanitize error output and log internally
     logEvent("ERROR", "Unhandled exception in /api/evaluate", { error: error?.message, stack: error?.stack });
     res.status(500).json({ error: "An unexpected error occurred during evaluation execution. Please retry." });
   }
 });
 
-app.post("/api/inference", verifyAuthHeader, async (req, res) => {
+app.post("/api/inference", async (req, res) => {
   try {
     const validation = validateInferenceBody(req.body);
     if (!validation.valid) {
@@ -427,46 +560,43 @@ app.post("/api/inference", verifyAuthHeader, async (req, res) => {
 
     const { prompt, systemInstruction, config = {}, mockMode = false } = req.body;
     const isMockRequested = mockMode || req.headers["x-mock-mode"] === "true" || req.query.mock === "true";
+    const apiKey = process.env.GEMINI_API_KEY;
 
-    // Handle Mock / Offline Mode
-    if (isMockRequested || (!GEMINI_API_KEY && req.headers["x-mock-fallback"] === "true")) {
+    if (isMockRequested || (!apiKey && req.headers["x-mock-fallback"] === "true")) {
       const mockText = generateMockInference(prompt, systemInstruction);
       return res.json({ text: mockText, isMock: true });
     }
 
-    if (!GEMINI_API_KEY) {
+    if (!apiKey) {
       logEvent("ERROR", "GEMINI_API_KEY missing from environment configuration");
-      return res.status(500).json({ 
-        error: "Inference service is currently unavailable. No API key configured. Enable Mock Mode for offline demonstrations." 
+      return res.status(500).json({
+        error: "Inference service is currently unavailable. No API key configured. Enable Mock Mode for offline demonstrations.",
       });
     }
 
-    const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
-    
-    // Map prohibited models if passed in the config
+    const ai = createGenAIClient(apiKey);
+
     let model = config?.model || "gemini-3.5-flash";
     if (model.includes("1.5") || model === "gemini-pro" || model === "gemini-3-flash-preview") {
       model = "gemini-3.5-flash";
     }
 
-    // Allowlist safe config parameters
     const safeConfig: Record<string, any> = {
-      systemInstruction: typeof systemInstruction === 'string' ? systemInstruction : undefined,
+      systemInstruction: typeof systemInstruction === "string" ? systemInstruction : undefined,
     };
-    if (typeof config?.temperature === 'number') safeConfig.temperature = config.temperature;
-    if (typeof config?.topP === 'number') safeConfig.topP = config.topP;
-    if (typeof config?.topK === 'number') safeConfig.topK = config.topK;
-    if (typeof config?.maxOutputTokens === 'number') safeConfig.maxOutputTokens = config.maxOutputTokens;
+    if (typeof config?.temperature === "number") safeConfig.temperature = config.temperature;
+    if (typeof config?.topP === "number") safeConfig.topP = config.topP;
+    if (typeof config?.topK === "number") safeConfig.topK = config.topK;
+    if (typeof config?.maxOutputTokens === "number") safeConfig.maxOutputTokens = config.maxOutputTokens;
 
     const response = await ai.models.generateContent({
       model,
       contents: prompt,
-      config: safeConfig
+      config: safeConfig,
     });
 
     res.json({ text: response.text || "", isMock: false });
   } catch (error: any) {
-    // SEC-012: Sanitize error output
     logEvent("ERROR", "Unhandled exception in /api/inference", { error: error?.message });
     res.status(500).json({ error: "An error occurred during inference generation. Please retry." });
   }
@@ -499,10 +629,10 @@ export async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get("*", (req, res) => {
+      res.sendFile(path.join(distPath, "index.html"));
     });
   }
 

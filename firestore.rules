@@ -1,41 +1,145 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Default deny
+    // Global default deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    function isAuthenticated() {
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTestCard(data) {
+      return data.keys().hasAll(['name', 'hypothesis', 'independent_variable', 'variants', 'evaluation_rubric', 'ownerId']) &&
+        data.keys().hasOnly([
+          'name',
+          'description',
+          'hypothesis',
+          'independent_variable',
+          'variants',
+          'evaluation_rubric',
+          'input_schema',
+          'ownerId',
+          'authorName',
+          'isPublic',
+          'version',
+          'parentCardId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 200 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+        data.hypothesis is string &&
+        data.hypothesis.size() >= 1 &&
+        data.hypothesis.size() <= 5000 &&
+        data.independent_variable is string &&
+        data.independent_variable.size() >= 1 &&
+        data.independent_variable.size() <= 100 &&
+        data.variants is list &&
+        data.variants.size() >= 1 &&
+        data.variants.size() <= 5 &&
+        data.variants[0] is map &&
+        data.evaluation_rubric is map &&
+        data.evaluation_rubric.size() <= 15 &&
+        (!('input_schema' in data) || (data.input_schema is map && data.input_schema.size() <= 30)) &&
+        (!('authorName' in data) || (data.authorName is string && data.authorName.size() <= 120)) &&
+        (!('isPublic' in data) || data.isPublic is bool) &&
+        (!('version' in data) || (data.version is number && data.version >= 1)) &&
+        (!('parentCardId' in data) || (data.parentCardId is string && data.parentCardId.size() <= 128));
+    }
+
+    function isValidTestCardVersion(data) {
+      return data.keys().hasAll(['testCardId', 'version', 'ownerId', 'data', 'createdAt']) &&
+        data.keys().hasOnly(['testCardId', 'version', 'ownerId', 'isPublic', 'data', 'createdAt']) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.testCardId is string &&
+        isValidId(data.testCardId) &&
+        data.version is number &&
+        data.version >= 1 &&
+        data.data is map &&
+        (!('isPublic' in data) || data.isPublic is bool);
+    }
+
+    function isValidExperiment(data) {
+      return data.keys().hasAll(['testCardId', 'input', 'results', 'verdict', 'ownerId', 'createdAt']) &&
+        data.keys().hasOnly(['testCardId', 'input', 'results', 'verdict', 'judges', 'batchIndex', 'ownerId', 'createdAt']) &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        data.testCardId is string &&
+        isValidId(data.testCardId) &&
+        data.input is map &&
+        data.input.size() <= 50 &&
+        data.results is map &&
+        data.results.size() <= 5 &&
+        data.verdict is map &&
+        (!('judges' in data) || (data.judges is list && data.judges.size() >= 1 && data.judges.size() <= 5 && data.judges[0] is string)) &&
+        (!('batchIndex' in data) || (data.batchIndex is number && data.batchIndex >= 0));
     }
 
     match /test_cards/{cardId} {
-      // Allow reading if the card is public or if the requester is the authenticated owner
-      allow read: if resource.data.isPublic == true || (isAuthenticated() && resource.data.ownerId == request.auth.uid);
-      // Allow creating only if authenticated and ownerId matches caller's UID
-      allow create: if isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
-      // Allow updating and deleting only by the authenticated document owner
-      allow update, delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(cardId) && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(cardId) && isValidTestCard(incoming()) && incoming().createdAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(cardId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidTestCard(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'description',
+          'hypothesis',
+          'independent_variable',
+          'variants',
+          'evaluation_rubric',
+          'input_schema',
+          'authorName',
+          'isPublic',
+          'version',
+          'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(cardId) && existing().ownerId == request.auth.uid;
     }
 
     match /test_card_versions/{versionId} {
-      // Allow read if the card version is public or if the requester is the authenticated owner
-      allow read: if resource.data.isPublic == true || (isAuthenticated() && resource.data.ownerId == request.auth.uid);
-      allow create: if isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
-      allow update, delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(versionId) && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isValidId(versionId) &&
+        isValidTestCardVersion(incoming()) &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/test_cards/$(incoming().testCardId)) &&
+        get(/databases/$(database)/documents/test_cards/$(incoming().testCardId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(versionId) && existing().ownerId == request.auth.uid;
     }
 
     match /experiments/{expId} {
-      // Experiments contain evaluation runs, restricted strictly to the authenticated owner
-      allow read: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
-      allow create: if isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
-      allow update, delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow get: if isValidId(expId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(expId) && isValidExperiment(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(expId) && existing().ownerId == request.auth.uid;
     }
   }
 }
-

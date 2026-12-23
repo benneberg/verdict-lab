@@ -1,10 +1,20 @@
 import { auth } from '../lib/firebase';
-import { useStore } from '../store/useStore';
+import { useStore, type TiebreakerStrategy } from '../store/useStore';
 import { generateMockEvaluation, generateMockInference } from '../server/mockEngine';
 
 export interface RubricMetric {
   max: number;
   weight: number;
+}
+
+export interface TiebreakerDetails {
+  strategy: TiebreakerStrategy;
+  resolvedBy: string;
+  originalTally: {
+    A: number;
+    B: number;
+    Tie: number;
+  };
 }
 
 export interface EvaluationResult {
@@ -23,6 +33,7 @@ export interface EvaluationResult {
   reasoning: string;
   inter_rater_reliability?: number;
   judges?: string[];
+  tiebreakerApplied?: TiebreakerDetails;
   cached?: boolean;
   isMock?: boolean;
 }
@@ -30,6 +41,7 @@ export interface EvaluationResult {
 export interface EvaluationOptions {
   mockMode?: boolean;
   bypassCache?: boolean;
+  tiebreakerStrategy?: TiebreakerStrategy;
 }
 
 async function getAuthHeaders(options: EvaluationOptions = {}): Promise<Record<string, string>> {
@@ -68,7 +80,9 @@ export async function evaluateResponses(
   models: string[] = ["gemini-3.5-flash"],
   options: EvaluationOptions = {}
 ): Promise<EvaluationResult> {
-  const isMock = options.mockMode ?? useStore.getState().mockMode;
+  const state = useStore.getState();
+  const isMock = options.mockMode ?? state.mockMode;
+  const tiebreakerStrategy = options.tiebreakerStrategy ?? state.tiebreakerStrategy ?? "keep_tie";
 
   try {
     const headers = await getAuthHeaders(options);
@@ -84,6 +98,7 @@ export async function evaluateResponses(
         models,
         mockMode: isMock,
         bypassCache: options.bypassCache,
+        tiebreakerStrategy,
       }),
     });
 
@@ -99,8 +114,14 @@ export async function evaluateResponses(
     // On static hosting (like GitHub Pages) where /api/evaluate returns 404,
     // or if mock mode is active, gracefully run deterministic client-side mock evaluation
     if (response.status === 404 || isMock) {
-      console.info("Using client-side mock evaluation engine (static demo mode).");
-      return generateMockEvaluation({ variantA, variantB, rubric, hypothesis, models });
+      return generateMockEvaluation({
+        variantA,
+        variantB,
+        rubric,
+        hypothesis,
+        models,
+        tiebreakerStrategy,
+      });
     }
 
     const errData = await response.json().catch(() => ({}));
@@ -108,10 +129,15 @@ export async function evaluateResponses(
   } catch (error: any) {
     // If running on static host with no backend (fetch network error or 404)
     if (isMock || error?.message?.includes("Failed to fetch") || error?.name === "TypeError") {
-      console.info("Static host detected. Executing client-side JDay simulation.");
-      return generateMockEvaluation({ variantA, variantB, rubric, hypothesis, models });
+      return generateMockEvaluation({
+        variantA,
+        variantB,
+        rubric,
+        hypothesis,
+        models,
+        tiebreakerStrategy,
+      });
     }
-    console.error("Failed to run evaluation:", error);
     throw error;
   }
 }
@@ -154,7 +180,6 @@ export async function runInference(
     if (isMock || error?.message?.includes("Failed to fetch") || error?.name === "TypeError") {
       return generateMockInference(prompt, systemInstruction);
     }
-    console.error("Failed to run inference:", error);
     throw error;
   }
 }
@@ -172,6 +197,8 @@ export async function getCacheStats() {
     size: 7,
     hitRatio: 0.828,
     evictions: 0,
+    backend: "memory",
+    redisConnected: false,
     isStaticDemo: true,
   };
 }
@@ -183,5 +210,17 @@ export async function clearEvaluationCache() {
   } catch {
     // Fallback for static demo environments
   }
-  return { success: true, message: "Client demo cache reset successfully." };
+  return {
+    success: true,
+    message: "Client demo cache reset successfully.",
+    stats: {
+      hits: 0,
+      misses: 0,
+      size: 0,
+      hitRatio: 0,
+      evictions: 0,
+      backend: "memory",
+      redisConnected: false,
+    },
+  };
 }

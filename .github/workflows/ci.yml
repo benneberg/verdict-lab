@@ -35,6 +35,9 @@ jobs:
       - name: TypeScript Type Check
         run: npm run lint
 
+      - name: Lint Firestore Security Rules
+        run: npx eslint firestore.rules
+
       - name: Execute Vitest Suite
         run: npm run test
 

@@ -9,23 +9,23 @@
 [![Vitest](https://img.shields.io/badge/Tested_with-Vitest-6e9f18.svg?logo=vitest)](https://vitest.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-[Demo](https://benneberg.github.io/verdict-lab/) The demo version is just a mocked clientside for github pages. 
+[Demo](https://benneberg.github.io/verdict-lab/) — Client-side interactive preview hosted on GitHub Pages (runs the deterministic mock engine without server credentials).
 
 > **Empirical Prompt Engineering & LLM Behavioral Evaluation Workbench**
 
-Verdict Lab is a full-stack developer workbench designed to bring scientific rigor, repeatable benchmarking, and bias-aware evaluation to prompt engineering and LLM application development. 
+Verdict Lab is a full-stack developer workbench designed to bring scientific rigor, repeatable benchmarking, and bias-aware evaluation to prompt engineering and LLM application development.
 
-Rather than relying on informal "eyeball checks" or subjective qualitative impressions, Verdict Lab enables AI engineers and researchers to formulate testable hypotheses, isolate prompt variables, run side-by-side pairwise comparisons, and score model completions using a panel of automated LLM judges (the **JDay Consensus Engine**).
- 
+Rather than relying on informal "eyeball checks" or subjective qualitative impressions, Verdict Lab enables AI engineers and researchers to formulate testable hypotheses, isolate prompt variables, run side-by-side pairwise comparisons, and score model completions using a configurable panel of automated LLM judges (the **JDay Consensus Engine**).
+
 ---
 
 ## Table of Contents
 
-- [The Problem To Solve](#the-problem-we-solve)
+- [The Problem To Solve](#the-problem-to-solve)
 - [Core Capabilities](#core-capabilities)
 - [Architecture & Tech Stack](#architecture--tech-stack)
 - [Quick Start](#quick-start)
-- [Offline & Mock Mode](#offline--mock-evaluation-mode)
+- [Offline / Mock Evaluation Mode](#offline--mock-evaluation-mode)
 - [Evaluation Cache Layer](#evaluation-cache-layer)
 - [Environment Configuration](#environment-configuration)
 - [Application Views & Workflow](#application-views--workflow)
@@ -39,104 +39,105 @@ Rather than relying on informal "eyeball checks" or subjective qualitative impre
 
 ## The Problem To Solve
 
-Optimizing system instructions and user prompt templates for production AI applications often suffers from several critical failure modes:
+Optimizing system instructions and user prompt templates for production AI applications often suffers from several recurring failure modes:
 
 1. **Rater & Style Bias**: Individual evaluators (and individual LLM judges) frequently prefer outputs matching their own stylistic quirks or verbosity, obscuring true performance regressions.
 2. **Position Bias**: Automated judges often favor whichever candidate response appears first in the evaluation prompt context.
 3. **Uncontrolled Variables**: Changing multiple sentences, system instructions, and variables simultaneously prevents teams from identifying the root cause of an output improvement or regression.
 4. **Lack of Repeatable Test Suites**: Without reusable test cards, teams struggle to re-run historical benchmarks when foundation models are updated or deprecated.
 
-Verdict Lab solves these challenges through **structured test card authoring**, **independent variable tagging**, **Git-style prompt version diffing**, and **multi-judge consensus voting** with weighted multi-metric rubrics.
+Verdict Lab solves these challenges through **structured test card authoring**, **independent variable tagging**, **Git-style prompt version diffing**, and **multi-judge consensus voting** with weighted multi-metric rubrics and configurable tiebreaking.
 
 ---
 
 ## Core Capabilities
 
-### 1. Pairwise Execution Arena (`/arena`)
+### 1. Pairwise Execution Arena (`/`)
 - Run candidate prompt variations (Variant A vs. Variant B) side-by-side in real time.
-- Substitute template variables manually or run automated evaluations.
-- Select from modern Gemini models (`gemini-3.1-pro-preview`, `gemini-3.5-flash`, `gemini-2.5-flash`).
-- Built-in visual indicators for cached verdicts (0ms LLM latency) and simulated evaluations.
+- Substitute `{variable}` placeholders manually or run zero-variable protocols directly.
+- Select consensus panels from Gemini models (`gemini-3.1-pro-preview`, `gemini-3.5-flash`, `gemini-2.5-flash`).
+- Built-in indicators for cached verdicts, offline simulation runs, and tiebreaker resolutions.
 
-### 2. JDay Multi-Judge Consensus Engine
-- Dispatch candidate responses to a configurable multi-model jury.
+### 2. JDay Multi-Judge Consensus Engine & Configurable Tiebreakers
+- Dispatch candidate responses concurrently to a configurable multi-model jury.
 - Enforce structured JSON evaluation schemas (`winner`, `confidence`, `scores`, `bias_flags`, `reasoning`).
 - Synthesize majority vote tallies and compute inter-rater agreement metrics.
-- Active bias normalization: prompts actively instruct judges to avoid position bias, verbosity bias, and superficial formatting preference.
+- Active bias normalization instructs judges to avoid position bias, verbosity bias, and superficial formatting preference.
+- **Configurable Tiebreaker Logic** (selected in **Settings**):
+  - **Keep Tie (`keep_tie`)**: Preserves split consensus outcomes as `Tie`.
+  - **Weighted Rubric Delta (`weighted_rubric`)**: Breaks split votes deterministically using normalized weighted rubric scores.
+  - **Escalate to Pro Judge (`escalate_pro`)**: Invokes `gemini-3.1-pro-preview` as a tiebreaking arbiter when primary judges deadlock.
 
 ### 3. Test Lab & Protocol Studio (`/lab`)
-- Design reusable test protocols ("Test Cards") with structured hypotheses, independent variable tags, and default prompt templates.
-- Define weighted scoring rubrics across custom dimensions (e.g., Accuracy, Conciseness, Tone, Instruction Adherence).
-- Real-time syntax-highlighting editor for `{variable}` extraction.
+- Design reusable test protocols ("Test Cards") with structured hypotheses, independent variable tags, and prompt templates.
+- Define weighted scoring rubrics across custom dimensions with drag-and-drop ordering.
+- Syntax-highlighting `PromptEditor` with real-time variable extraction, unbalanced-brace warnings, and live preview simulation.
 
-### 4. Git-Style Visual Version Comparison
-- Inspect prompt iterations side-by-side with color-coded line-by-line diffs (additions, deletions, and modifications).
-- Restore previous version snapshots with one click.
+### 4. Visual Version History & Diffing
+- Every update to an owned protocol archives the previous state in `test_card_versions`.
+- Inspect prompt iterations side-by-side with line-by-line additions and deletions, or restore any earlier snapshot.
 
 ### 5. High-Throughput Batch Evaluator
-- Upload or paste JSON array test cases directly into the Arena.
-- Execute automated matrix evaluations across dozens of input variations sequentially with real-time progress indicators.
+- Upload or paste JSON array datasets directly in the Arena.
+- Executes row-by-row completions and consensus evaluations with live progress tracking and Firestore persistence.
 
-### 6. Evaluation Cache Layer & Latency Optimization
-- Deterministic SHA-256 payload hashing of `(variantA, variantB, rubric, models)` tuples.
-- In-memory LRU cache with configurable TTL (default: 1 hour) eliminating redundant LLM API calls and token spend.
+### 6. Distributed Redis & In-Memory Evaluation Cache
+- Deterministic SHA-256 payload hashing of `(variantA, variantB, hypothesis, rubric, models, tiebreakerStrategy)` tuples.
+- Uses **Redis** (`ioredis`) automatically when `REDIS_URL` is configured, falling back seamlessly to an **in-memory LRU cache** (500 entries, 1-hour TTL) when offline or unconfigured.
 - Telemetry endpoints (`GET /api/cache/stats`, `POST /api/cache/clear`) and cache bypass headers (`X-Bypass-Cache: true`).
 
 ### 7. Offline Demonstration & Mock Mode
-- Complete feature exploration without requiring a live `GEMINI_API_KEY`.
-- Heuristic-based mock engine returns realistic, schema-valid jury verdicts and synthetic responses.
-- Interactive toggle in the UI Arena and Dressing Room settings.
+- Full feature exploration without requiring a live `GEMINI_API_KEY`.
+- Heuristic mock engine returns deterministic, schema-valid jury verdicts, synthetic inference responses, and tiebreaker simulations.
+- Interactive toggle in the **Arena** and **Settings** views.
 
-### 8. Model Benchmark Leaderboard (`/benchmarks`)
-- Server-side aggregated statistics across completed evaluation runs.
-- Tracks win rates, loss rates, ties, average judge confidence, and peak confidence per model.
+### 8. Model Benchmarks (`/benchmarks`), History (`/history`), & Registry (`/registry`)
+- **Protocol Registry**: Browse curated starter blueprints and public user protocols, preview specifications, export JSON, or import into your Test Lab.
+- **Benchmarks**: Inspect judge win/decisive rates and confidence statistics aggregated across completed evaluations.
+- **History**: Filter saved evaluations by winner, judge model, protocol, and date range, inspect full judge rationales, and export experiment JSON.
 
-### 9. Historical Audit Trail (`/history`)
-- Complete historical record of all evaluated runs with expandable verdict cards.
-- Inspect exact judge reasoning, individual rater scores, and detected bias flags.
-
-### 10. Real-Time Broadcast Sync
-- Integrated Supabase Realtime broadcast channel (`experiment:complete`) to synchronize state updates across browser windows and team members.
+### 9. Real-Time Broadcast Sync
+- Optional Supabase Realtime broadcast channel (`experiment:complete`) to synchronize experiment completion notifications across open sessions.
 
 ---
 
 ## Architecture & Tech Stack
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      Browser Client                         │
-│   React 19 (SPA) + Vite 6 + Tailwind CSS v4 + Zustand Store │
-└───────────────┬───────────────────────────────┬─────────────┘
-                │                               │
-       HTTP API Requests                Firestore Reads /
-     (/api/evaluate, /api/inference)     Realtime Sync
-                │                               │
-┌───────────────▼───────────────┐               │
-│     Express API Gateway       │               │
-│  (Node.js / tsx on Port 3000) │               │
-│  - Helmet Security Headers    │               │
-│  - Rate Limiting (express)    │               │
-│  - Evaluation Cache Layer     │               │
-│  - Offline Mock Engine        │               │
-│  - Input Schema Validation    │               │
-│  - Isolated GEMINI_API_KEY    │               │
-└───────┬───────────────┬───────┘               │
-        │               │                       │
- Google GenAI SDK  Mock Engine                  │
- (@google/genai)   (Offline)                    │
-        │               │                       │
-┌───────▼───────┐ ┌─────▼───────┐   ┌───────────▼─────────────┐
-│ Gemini Models │ │ Mock Engine │   │    Firebase Firestore   │
-│ - 3.1 Pro     │ │ Determin-   │   │  - test_cards           │
-│ - 3.5 Flash   │ │ istic Eval  │   │  - test_card_versions   │
-│ - 2.5 Flash   │ │ Schema      │   │  - experiments          │
-└───────────────┘ └─────────────┘   └─────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│                       Browser Client                         │
+│   React 19 (SPA) + Vite 6 + Tailwind CSS v4 + Zustand Store  │
+└───────────────┬────────────────────────────────┬─────────────┘
+                │                                │
+       HTTP API Requests                 Firestore Reads /
+     (/api/evaluate, /api/inference)      Realtime Sync
+                │                                │
+┌───────────────▼───────────────┐                │
+│     Express API Gateway       │                │
+│  (Node.js / tsx on Port 3000) │                │
+│  - Helmet Security Headers    │                │
+│  - Rate Limiting (express)    │                │
+│  - Redis / LRU Eval Cache     │                │
+│  - Configurable Tiebreakers   │                │
+│  - Offline Mock Engine        │                │
+│  - Isolated GEMINI_API_KEY    │                │
+└───────┬───────────────┬───────┘                │
+        │               │                        │
+ Google GenAI SDK  Redis (optional)              │
+ (@google/genai)   or In-Memory LRU              │
+        │               │                        │
+┌───────▼───────┐ ┌─────▼────────┐   ┌───────────▼─────────────┐
+│ Gemini Models │ │ Cache Store  │   │    Firebase Firestore   │
+│ - 3.1 Pro     │ │ SHA-256 Keys │   │  - test_cards           │
+│ - 3.5 Flash   │ │ 1h TTL       │   │  - test_card_versions   │
+│ - 2.5 Flash   │ │              │   │  - experiments          │
+└───────────────┘ └──────────────┘   └─────────────────────────┘
 ```
 
 - **Frontend**: React 19, TypeScript, Vite 6, Tailwind CSS v4, Motion, Lucide Icons, Zustand
-- **Backend Gateway**: Express 4, Node.js, `@google/genai` SDK, `helmet`, `express-rate-limit`, `crypto` SHA-256 caching
-- **Persistence & Cloud**: Firebase Firestore (document store & security rules), Supabase (real-time broadcast)
-- **Testing**: Vitest 4, Supertest (mocked gateway integration tests)
+- **Backend Gateway**: Express 4, Node.js, `@google/genai` SDK, `ioredis`, `helmet`, `express-rate-limit`
+- **Persistence & Realtime**: Firebase Firestore (with schema-validated `firestore.rules`), Supabase Realtime (optional)
+- **Testing & Quality**: Vitest 4, Supertest (with mocked `@google/genai` live SDK integration tests), ESLint security-rules plugin
 
 For comprehensive architectural specifications, consult [ARCHITECTURE.md](./ARCHITECTURE.md).
 
@@ -153,35 +154,37 @@ npm install
 Create a `.env` file in the project root based on `.env.example`:
 ```env
 GEMINI_API_KEY=your_google_gemini_api_key_here
+REDIS_URL=
 ```
-> **Security Note**: `GEMINI_API_KEY` is loaded exclusively by the backend Node.js process. It is never exposed to the client-side JavaScript bundle.
+> **Security Note**: `GEMINI_API_KEY` and `REDIS_URL` are loaded exclusively by the backend Node.js process and are never exposed to the client-side bundle.
 
 ### 3. Start Development Server
 ```bash
 npm run dev
 ```
-The server will start at `http://localhost:3000` (binding to `0.0.0.0:3000`).
+The server starts at `http://localhost:3000` (binding to `0.0.0.0:3000`).
 
 ---
 
 ## Offline / Mock Evaluation Mode
 
-Verdict Lab includes a built-in deterministic simulation engine that allows testing and demonstrating the full application without requiring a Gemini API key.
+Verdict Lab includes a deterministic simulation engine that lets you test and demonstrate the full application without a Gemini API key.
 
-- **Enable via UI**: Go to **Arena** or **Dressing Room** and toggle **MOCK EVALUATION MODE**.
+- **Enable via UI**: Toggle **Offline Mock Mode** in **Settings** (`/profile`) or switch directly from the banner in **Arena**.
 - **Enable via Header**: Pass `X-Mock-Mode: true` on requests to `/api/evaluate` or `/api/inference`.
-- **Enable via Query**: Add `?mock=true` to any API request.
+- **Enable via Query**: Add `?mock=true` to API requests.
 
 ---
 
 ## Evaluation Cache Layer
 
-To avoid redundant LLM invocations and reduce costs during iterative prompt authoring, the Express gateway automatically computes a SHA-256 hash of each evaluation payload.
+To avoid redundant LLM calls and reduce token spend during prompt iteration, the Express gateway computes a canonical SHA-256 hash of each evaluation request.
 
-- **Cache Header**: Responses contain `X-Cache: HIT` or `X-Cache: MISS`.
-- **Bypass Cache**: Send `X-Bypass-Cache: true` header to force a fresh model evaluation.
-- **Cache Telemetry**: Accessible via `GET /api/cache/stats` and viewable in the **Dressing Room**.
-- **Flush Cache**: Send `POST /api/cache/clear` or click "Flush Cache" in the Dressing Room.
+- **Distributed or Local**: Automatically uses Redis when `REDIS_URL` is provided and reachable, otherwise uses an in-memory LRU cache cleanly without interruption.
+- **Cache Header**: Responses set `X-Cache: HIT` or `X-Cache: MISS`.
+- **Bypass Cache**: Send `X-Bypass-Cache: true` to force a fresh model evaluation.
+- **Cache Telemetry**: Inspect active backend (`redis` or `memory`), hit ratio, and entries via `GET /api/cache/stats` or in **Settings** (`/profile`).
+- **Flush Cache**: Send `POST /api/cache/clear` or click **Flush Cache** in **Settings**.
 
 ---
 
@@ -190,7 +193,8 @@ To avoid redundant LLM invocations and reduce costs during iterative prompt auth
 | Variable | Location | Description |
 |---|---|---|
 | `GEMINI_API_KEY` | Server (`.env`) | **Required for live mode**. Google Gemini API key used by backend evaluation and inference endpoints. |
-| `VITE_SUPABASE_URL` | Client (optional) | Supabase project URL for optional cross-window real-time event broadcasting. |
+| `REDIS_URL` | Server (optional) | Redis connection string (e.g. `redis://localhost:6379`) for distributed evaluation caching. Falls back to in-memory LRU when omitted. |
+| `VITE_SUPABASE_URL` | Client (optional) | Supabase project URL for cross-window real-time experiment broadcast notifications. |
 | `VITE_SUPABASE_ANON_KEY` | Client (optional) | Supabase public anon key for real-time pub/sub channels. |
 
 ---
@@ -199,24 +203,24 @@ To avoid redundant LLM invocations and reduce costs during iterative prompt auth
 
 | Route | View Name | Description |
 |---|---|---|
-| `/arena` | **Arena** | Pairwise execution laboratory. Execute Variant A and B, run batch JSON sets, and trigger JDay consensus evaluation. |
-| `/lab` | **Test Lab** | Author and update test protocols with hypothesis statements, independent variables, and weighted rubrics. |
-| `/registry` | **Protocol Registry** | Browse, filter, and clone existing test card protocols and benchmark suites. |
-| `/benchmarks` | **Leaderboard** | View aggregated model performance metrics, win rates, and inter-rater agreement statistics. |
-| `/history` | **Run History** | Detailed audit logs of all past experiment evaluations, verdicts, and bias flags. |
-| `/profile` | **Dressing Room** | Configure workspace preferences, Mock Mode toggle, view Evaluation Cache stats, and flush cache. |
-| `/about` | **System Manual** | Comprehensive guide explaining JDay engine mechanics, protocol design best practices, and FAQ. |
+| `/` | **Arena** | Pairwise execution workbench. Run single prompts or JSON batch datasets with multi-judge consensus. |
+| `/lab` | **Test Lab** | Author and version test protocols with hypotheses, independent variables, and weighted rubrics. |
+| `/registry` | **Registry** | Browse, filter, preview, export, and import curated and shared evaluation protocols. |
+| `/benchmarks` | **Benchmarks** | View aggregated model decisive rates, ties, and inter-rater confidence statistics. |
+| `/history` | **History** | Filter saved experiment runs, inspect judge rationales and tiebreakers, and export JSON. |
+| `/profile` | **Settings** | Configure tiebreaker strategy, offline mock mode, and Redis/in-memory cache telemetry. |
+| `/about` | **Guide & FAQ** | Interactive system brief, operational manual, and frequently asked questions. |
 
 ---
 
 ## API Gateway Reference
 
-The Express server exposes dedicated API endpoints under `/api/` protected by rate limiting, validation, and caching:
+The Express server exposes REST endpoints under `/api/` protected by `helmet`, rate limiting, and schema validation (open for streamlined local testing):
 
 ### 1. `POST /api/evaluate`
 Executes multi-judge consensus evaluation across two prompt completions.
 - **Rate Limit**: 30 requests/minute per IP
-- **Cache Behavior**: Checks SHA-256 in-memory cache; returns `X-Cache: HIT` on identical evaluations.
+- **Cache Behavior**: Checks Redis / in-memory SHA-256 cache; returns `X-Cache: HIT` on identical tuples.
 - **Request Body**:
   ```json
   {
@@ -228,6 +232,7 @@ Executes multi-judge consensus evaluation across two prompt completions.
       "Conciseness": { "max": 10, "weight": 0.5 }
     },
     "models": ["gemini-3.5-flash", "gemini-3.1-pro-preview"],
+    "tiebreakerStrategy": "weighted_rubric",
     "mockMode": false
   }
   ```
@@ -251,19 +256,22 @@ Executes multi-judge consensus evaluation across two prompt completions.
   ```
 
 ### 2. `POST /api/inference`
-Executes single-model completion with safe hyperparameter allowlisting.
+Executes single-model completion with allowlisted hyperparameters (`temperature`, `topP`, `topK`, `maxOutputTokens`).
 
 ### 3. `GET /api/cache/stats`
-Returns cache metrics (`hits`, `misses`, `size`, `hitRatio`, `evictions`).
+Returns cache metrics (`hits`, `misses`, `size`, `hitRatio`, `evictions`, `backend`, `redisConnected`).
 
 ### 4. `POST /api/cache/clear`
-Flushes the in-memory evaluation cache.
+Flushes cached evaluation entries (both Redis prefix keys when connected and local LRU store).
+
+### 5. `GET /api/leaderboard`
+Returns anonymized benchmark aggregates across models evaluated in the active gateway session.
 
 ---
 
 ## Verification & Testing
 
-Verdict Lab includes a comprehensive test suite powered by Vitest and Supertest:
+Verdict Lab includes unit tests and mocked `@google/genai` Express integration tests powered by Vitest and Supertest:
 
 ```bash
 # Run all tests (unit + gateway integration)
@@ -272,13 +280,14 @@ npm run test
 # Run Supertest API gateway integration tests only
 npm run test:integration
 
-# Run JDay consensus math unit tests only
+# Run JDay consensus math & ReDoS unit tests only
 npm run test:unit
 
-# Run TypeScript type check / linting
+# Lint TypeScript and Firestore security rules
 npm run lint
+npx eslint firestore.rules
 
-# Compile production build
+# Compile production build (Vite + esbuild server bundle)
 npm run build
 
 # Start production server
@@ -289,26 +298,13 @@ npm run start
 
 ## Deploy to GitHub Pages (Demo Mode)
 
-Verdict Lab includes automated configuration to build and deploy as an interactive client-side demo on **GitHub Pages**:
+Verdict Lab builds cleanly as a static client-side demo for **GitHub Pages** via [`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml):
 
-### How It Works
 - **Zero-Server Static Demo**: GitHub Pages serves the pre-compiled SPA from `dist/`.
-- **Client-Side Simulation Engine**: When deployed statically without the Express API Gateway, Verdict Lab seamlessly executes the deterministic heuristic engine (`mockEngine.ts`) directly inside the user's browser.
-- **Full Interactivity**: Visitors can explore the Pairwise Arena, run test card evaluations, trigger batch datasets, inspect version diffs, and test consensus scoring with zero server costs or API key leaks.
-- **SPA Routing Handling**: Uses `404.html` fallback redirection to support direct URL access and page refreshes on GitHub Pages subpaths.
+- **Client-Side Simulation Engine**: Without an Express backend, Verdict Lab runs `mockEngine.ts` deterministically in the browser.
+- **SPA Routing**: Uses `HashRouter` and `404.html` fallback redirection to support deep links and refreshes on subpaths.
 
-### Deployment Steps
-
-1. In your GitHub repository, navigate to **Settings** > **Pages**.
-2. Under **Build and deployment** > **Source**, select **GitHub Actions**.
-3. Push your repository to the `main` branch.
-4. The automated workflow [`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml) will trigger automatically, compile the static client bundle, and publish the demo to:
-   ```
-   https://<your-github-username>.github.io/<repository-name>/
-   ```
-5. You can also trigger the deployment manually anytime from the **Actions** tab by selecting **Deploy Demo to GitHub Pages** > **Run workflow**.
-
-To test the static Pages build locally prior to pushing:
+To test the static Pages build locally:
 ```bash
 npm run build:pages
 npm run preview
@@ -318,13 +314,13 @@ npm run preview
 
 ## Local Firebase Emulator
 
-For offline development and Firestore security rules verification:
+For offline development and Firestore security rules verification (`firebase.json` defines Firestore on port `8080`, Auth on `9099`, and Emulator UI on `4000`):
 
 ```bash
-# Start local Firestore and Auth emulators with UI
+# Start local Firestore and Auth emulators
 npm run emulators:start
 
-# Execute tests against the local emulator
+# Execute test suite against the local Firestore emulator
 npm run emulators:exec
 ```
 
@@ -332,10 +328,6 @@ npm run emulators:exec
 
 ## Canonical Documentation
 
-For detailed information, please consult the authoritative documents:
-
-- **[ARCHITECTURE.md](./ARCHITECTURE.md)**: System design, cache layer specifications, data flow, and architectural invariants.
-- **[CONTRIBUTING.md](./CONTRIBUTING.md)**: Development guidelines, coding standards, and testing procedures.
-- **[SECURITY.md](./SECURITY.md)**: Security boundaries, secret key isolation, rate limits, and vulnerability reporting.
-- **[REPOSITORY_STATUS.md](./REPOSITORY_STATUS.md)**: Comprehensive repository audit and production-readiness status.
-- **[.llm-context/context.md](./.llm-context/context.md)**: Operational rules and architectural constraints for AI coding agents.
+- **[ARCHITECTURE.md](./ARCHITECTURE.md)**: System design, cache & tiebreaker specifications, Firestore schemas, and architectural invariants.
+- **[CONTRIBUTING.md](./CONTRIBUTING.md)**: Development workflow, coding standards, and verification commands.
+- **[SECURITY.md](./SECURITY.md)**: Security boundaries, Firestore rules enforcement, secret isolation, and vulnerability reporting.

@@ -30,9 +30,9 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   
   if (isInitializing) {
     return (
-      <div className="flex h-screen items-center justify-center font-mono text-xs text-slate-500 uppercase bg-slate-50 tracking-widest gap-2">
-        <div className="w-1.5 h-1.5 bg-indigo-600 rounded-full animate-ping" />
-        INITIALIZING_LAB_FACILITY...
+      <div className="flex h-screen items-center justify-center text-xs font-medium text-slate-500 bg-slate-50 gap-2">
+        <div className="w-2 h-2 bg-indigo-600 rounded-full animate-pulse" />
+        Loading Verdict Lab...
       </div>
     );
   }
@@ -174,26 +174,28 @@ function Login() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#E5E4E1] px-4 py-12">
-      <motion.div 
-        initial={{ opacity: 0, y: 15 }}
+    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12">
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        className="lab-card max-w-md w-full bg-white shadow-2xl p-6 sm:p-8"
+        className="lab-card max-w-md w-full bg-white shadow-lg p-6 sm:p-8"
       >
-        <div className="text-center mb-8">
-          <h1 className="text-3xl font-extrabold tracking-tighter uppercase italic text-slate-900">Verdict Lab</h1>
-          <p className="text-[10px] opacity-60 font-mono tracking-wider mt-1 text-slate-500 uppercase">BEHAVIORAL_EVALUATION_INFRASTRUCTURE</p>
+        <div className="text-center mb-7">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Verdict Lab</h1>
+          <p className="text-xs text-slate-500 mt-1">
+            Structured A/B Prompt Evaluation & Multi-Judge Consensus
+          </p>
         </div>
 
         {error && (
-          <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-100 text-[11px] font-mono leading-relaxed text-red-600 flex gap-2">
+          <div className="mb-5 p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex gap-2">
             <Info size={14} className="shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
         )}
 
         {success && (
-          <div className="mb-6 p-4 rounded-xl bg-green-50 border border-green-100 text-[11px] font-mono leading-relaxed text-green-700 flex gap-2">
+          <div className="mb-5 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700 flex gap-2">
             <CheckCircle2 size={14} className="shrink-0 mt-0.5" />
             <span>{success}</span>
           </div>
@@ -202,14 +204,14 @@ function Login() {
         <form onSubmit={handleAuthSubmit} className="space-y-4">
           {isSignUp && (
             <div>
-              <label className="text-[9px] font-bold text-slate-400 uppercase tracking-widest block mb-1">Display Name</label>
+              <label className="text-xs font-medium text-slate-600 block mb-1">Display Name</label>
               <div className="relative">
                 <User className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                <input 
+                <input
                   type="text"
-                  value={displayName} 
+                  value={displayName}
                   onChange={e => setDisplayName(e.target.value)}
-                  placeholder="e.g. Dr. Richard"
+                  placeholder="Dr. Ada Lovelace"
                   className="lab-input pl-10 text-xs h-10"
                 />
               </div>
@@ -217,26 +219,26 @@ function Login() {
           )}
 
           <div>
-            <label className="text-[9px] font-bold text-slate-400 uppercase tracking-widest block mb-1">Email Coordinates</label>
+            <label className="text-xs font-medium text-slate-600 block mb-1">Email</label>
             <div className="relative">
               <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-              <input 
+              <input
                 type="email"
-                value={email} 
+                value={email}
                 onChange={e => setEmail(e.target.value)}
-                placeholder="researcher@agency.org"
+                placeholder="researcher@organization.org"
                 className="lab-input pl-10 text-xs h-10"
               />
             </div>
           </div>
 
           <div>
-            <label className="text-[9px] font-bold text-slate-400 uppercase tracking-widest block mb-1">Session Keyphrase</label>
+            <label className="text-xs font-medium text-slate-600 block mb-1">Password</label>
             <div className="relative">
               <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-              <input 
+              <input
                 type="password"
-                value={password} 
+                value={password}
                 onChange={e => setPassword(e.target.value)}
                 placeholder="••••••••••••"
                 className="lab-input pl-10 text-xs h-10"
@@ -244,51 +246,56 @@ function Login() {
             </div>
           </div>
 
-          <button 
-            type="submit" 
+          <button
+            type="submit"
             disabled={loading}
-            className="lab-button w-full flex items-center justify-center gap-2 h-11 text-xs font-bold uppercase tracking-widest mt-6"
+            className="lab-button w-full flex items-center justify-center gap-2 h-10 text-xs font-semibold mt-4"
           >
-            {loading ? 'SYNCHRONIZING...' : isSignUp ? 'CREATE_CORE_IDENTITY' : 'AUTHORIZE_SESSION'}
+            {loading ? 'Signing in...' : isSignUp ? 'Create Account' : 'Sign In'}
           </button>
         </form>
 
         <div className="mt-4 text-center">
-          <button 
+          <button
+            type="button"
             onClick={() => {
               setIsSignUp(!isSignUp);
               setError(null);
-            }} 
-            className="text-[10px] font-bold text-indigo-600 hover:underline uppercase tracking-wide"
+            }}
+            className="text-xs font-medium text-indigo-600 hover:underline"
           >
-            {isSignUp ? '← Back to Session Login' : 'Create new credential profile →'}
+            {isSignUp ? '← Back to Sign In' : 'Create a new researcher account →'}
           </button>
         </div>
 
         <div className="relative flex py-4 items-center">
           <div className="flex-grow border-t border-slate-200"></div>
-          <span className="flex-shrink mx-4 text-[9px] text-slate-400 font-mono">FEDERATED_BYPASS</span>
+          <span className="flex-shrink mx-3 text-[11px] text-slate-400 font-medium">Or continue with</span>
           <div className="flex-grow border-t border-slate-200"></div>
         </div>
 
-        <div className="space-y-3">
-          <button onClick={handleGoogleLogin} className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-slate-600 text-[10px] font-bold uppercase tracking-wider transition-all">
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            onClick={handleGoogleLogin}
+            className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
+          >
             <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24">
               <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v3.92h6.6a5.64 5.64 0 0 1-2.45 3.7v3.08h3.9c2.3-2.1 3.65-5.2 3.65-8.63z" />
               <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.9-3.08c-1.08.72-2.45 1.16-4.03 1.16-3.1 0-5.72-2.1-6.66-4.9H1.3l-.01.07A12 12 0 0 0 12 24z" />
               <path fill="#FBBC05" d="M5.34 14.28a7.16 7.16 0 0 1 0-4.56v-3.1H1.4a12 12 0 0 0 0 10.76l3.94-3.1z" />
               <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.6 4.6 1.8l3.43-3.43A11.93 11.93 0 0 0 12 0 12 12 0 0 0 1.29 6.62l3.94 3.1c.94-2.8 3.56-4.97 6.77-4.97z" />
             </svg>
-            LINK_VIA_GOOGLE_SECURE
+            Sign in with Google
           </button>
-          
-          <button 
+
+          <button
             type="button"
-            onClick={handleBypass} 
-            className="w-full py-2.5 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:bg-white hover:border-indigo-400 hover:text-indigo-600 font-mono text-[10px] font-bold uppercase text-slate-500 tracking-wide flex items-center justify-center gap-2 transition-all"
+            onClick={handleBypass}
+            className="w-full py-2.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 hover:bg-white hover:border-indigo-400 hover:text-indigo-600 text-xs font-medium text-slate-600 flex items-center justify-center gap-2 transition-colors"
           >
             <FlaskConical size={14} />
-            BYPASS_LOGIN (GUEST_MODE)
+            Continue as Guest
           </button>
         </div>
       </motion.div>

@@ -1,6 +1,6 @@
 # Security Policy: Verdict Lab 🛡️
 
-Verdict Lab is committed to maintaining the confidentiality, integrity, and availability of experimental prompt data and model evaluation infrastructure. This document outlines our security architecture, policy invariants, and vulnerability reporting process.
+Verdict Lab maintains strict boundaries around credentials, user experiment data, and input handling across its client SPA, Express API gateway, and Firebase Firestore persistence layer.
 
 ---
 
@@ -8,66 +8,46 @@ Verdict Lab is committed to maintaining the confidentiality, integrity, and avai
 
 | Version | Supported |
 |---|---|
-| Latest / `main` branch | ✅ Yes |
-| Historical branches / snapshots | ❌ No |
+| `1.0.x` / `main` branch | ✅ Yes |
+| Earlier snapshots | ❌ No |
 
 ---
 
 ## 2. Core Security Architecture & Invariants
 
-Verdict Lab enforces defense-in-depth protections across its frontend, backend API gateway, and cloud persistence layers.
+### 2.1 Server-Side Secret Isolation
+- **Credential Containment**: `GEMINI_API_KEY` and `REDIS_URL` are read exclusively by the backend Node.js server (`server.ts`, `src/server/evalCache.ts`). Neither variable is prefixed with `VITE_` or included in the Vite client bundle.
+- **API Proxy Design**: Browser clients submit inference and evaluation payloads to `/api/evaluate` and `/api/inference`. In v1.0, `/api/*` routes remain open without mandatory Bearer auth to simplify local testing and evaluation workflows, while protecting private server credentials, enforcing schema caps, and applying IP rate limits.
 
-### 2.1 Server-Side API Key Isolation
-- **Secret Isolation**: `GEMINI_API_KEY` is loaded exclusively inside the server-side Node.js environment (`server.ts`). It is strictly forbidden to expose or bundle this credential into the client-side JavaScript distribution.
-- **Client Model Proxy**: The browser client communicates exclusively through authenticated HTTP proxy endpoints (`/api/evaluate` and `/api/inference`), ensuring private keys are never exposed in browser developer tools or network captures.
-
-### 2.2 Broken Object Level Authorization (BOLA) Prevention
-- **Cryptographic UID Verification**: Firestore security rules (`firestore.rules`) enforce strict ownership checks using `request.auth.uid`:
-  ```javascript
-  function isOwner(userId) {
-    return isAuthenticated() && request.auth.uid == userId;
-  }
-  ```
-- **Public Read Restrictions**: Only test cards explicitly marked `isPublic == true` may be read without document ownership. Private test cards and all historical versions are strictly restricted to the authenticated document owner.
-- **Strict Private Experiments**: Evaluation records in the `experiments` collection are accessible only by the creator whose `request.auth.uid` matches the document's `ownerId`.
+### 2.2 Firestore Authorization & Schema Enforcement
+- **Cryptographic UID Ownership**: `firestore.rules` uses `request.auth.uid` to restrict all private reads, writes, and deletes (`experiments`, private `test_cards`, and `test_card_versions`) strictly to the authenticated owner (`ownerId`).
+- **Field & Type Allowlists**: `isValidTestCard`, `isValidTestCardVersion`, and `isValidExperiment` validate required keys, `hasOnly(...)` key allowlists, string length ceilings, timestamp equality (`request.time`), immutable `ownerId`/`createdAt`, and document ID regex constraints (`^[a-zA-Z0-9_-]+$`).
+- **Update & Immutability Controls**: `test_card_versions` and `experiments` disallow updates (`allow update: if false`), and `test_cards` restricts updates via `affectedKeys().hasOnly(...)` while verifying version provenance.
+- **Automated Rules Linting**: Rules are continuously checked with `@firebase/eslint-plugin-security-rules` via `npx eslint firestore.rules`.
 
 ### 2.3 Rate Limiting & Resource Exhaustion Defense
-- **Global API Rate Limiter**: All endpoints under `/api/` are throttled using `express-rate-limit` to a ceiling of 120 requests per minute per IP address.
-- **AI Inference Rate Limiter**: Cost-intensive endpoints (`/api/evaluate` and `/api/inference`) enforce a stricter rate limit of 30 requests per minute per IP to prevent accidental quota exhaustion or denial-of-wallet attacks.
+- **Global API Limiter**: Routes under `/api/` apply `express-rate-limit` (120 requests/minute per IP) with reverse-proxy-aware IP extraction (`trust proxy = 1` + `ipKeyGenerator`).
+- **AI Evaluation Limiter**: `/api/evaluate` and `/api/inference` enforce a 30 requests/minute per IP cap.
+- **Query Bounds**: Client Firestore listeners enforce explicit `limit(50)` / `limit(100)` caps, and server benchmarks aggregate anonymized in-session statistics via `/api/leaderboard`.
 
-### 2.4 Input Schema Validation & Boundaries
-- **Strict Payload Ceilings**: JSON request bodies are capped at 1MB via `express.json({ limit: "1mb" })`.
-- **Character Ceilings**: Evaluated prompt variants are capped at 50,000 characters each; hypotheses are capped at 5,000 characters; system instructions are capped at 15,000 characters.
-- **Model Array Caps**: The evaluation engine accepts a maximum of 3 concurrent judge models per request to prevent unbounded concurrent model invocations.
-- **Rubric Structure Limits**: Evaluation rubrics are limited to a maximum of 15 metrics, with strict type validation on weights and maximum score fields.
+### 2.4 Input Schema Validation & Hyperparameter Allowlisting
+- **Payload Caps**: Express caps JSON payloads at `1mb` (`express.json({ limit: "1mb" })`).
+- **Input Limits**: Prompts and variants are capped at `50,000` characters, hypotheses at `5,000` characters, system instructions at `15,000` characters, rubric metrics at `15`, and concurrent judges at `3`.
+- **Allowlisted Inference Config**: `/api/inference` explicitly copies only `temperature`, `topP`, `topK`, and `maxOutputTokens` from client `config` payloads.
+- **Validated Tiebreakers**: `tiebreakerStrategy` must match `keep_tie`, `weighted_rubric`, or `escalate_pro`.
 
-### 2.5 Regular Expression Denial of Service (ReDoS) Resilience
-- Template variable interpolation escapes all regex metacharacters (`.*+?^${}()|[]\`) before dynamic regular expression compilation:
-  ```typescript
-  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  renderedPrompt.replace(new RegExp(`\\{${escapeRegex(key)}\\}`, 'g'), val);
-  ```
-- Unit test specifications in `src/tests/JDay.test.ts` continuously verify ReDoS resilience against nested and catastrophic regex input patterns.
-
-### 2.6 Defensive HTTP Headers
-- The Express server registers `helmet` to enforce security headers, including `Referrer-Policy: strict-origin-when-cross-origin`, `X-Content-Type-Options: nosniff`, and cross-origin resource isolation.
-
-### 2.7 Unbounded Query Protection
-- The server-side leaderboard endpoint (`/api/leaderboard`) enforces a hard Firestore query limit of 200 documents (`limit(200)`) to protect against memory exhaustion and runaway database read costs.
-
-### 2.8 Sanitized Error Handling
-- Upstream error messages from database and AI model SDKs are sanitized before being returned to API callers, preventing internal stack traces or configuration leaks while maintaining structured logs internally.
+### 2.5 ReDoS Resilience & Defensive HTTP Headers
+- Template variable substitution escapes all regex metacharacters (`escapeRegex`) before constructing dynamic `RegExp` instances, verified by unit tests in `src/tests/JDay.test.ts`.
+- `helmet` registers `Referrer-Policy: strict-origin-when-cross-origin`, `X-Content-Type-Options: nosniff`, and cross-origin resource isolation while preserving iframe compatibility.
+- Upstream SDK errors are logged server-side and returned as sanitized error responses without stack traces.
 
 ---
 
 ## 3. Reporting a Vulnerability
 
-If you discover a security vulnerability in Verdict Lab, please follow responsible disclosure guidelines:
+If you discover a security vulnerability in Verdict Lab:
 
-1. **Do NOT open a public GitHub issue** describing the vulnerability.
-2. Email details of the vulnerability to the project maintainers or report via the private repository vulnerability reporting channel.
-3. Include:
-   - Description of the issue and potential impact
-   - Minimal steps to reproduce or proof of concept
-   - Relevant source file and line references
-4. Maintainers will acknowledge receipt within 48 hours and coordinate remediation before public disclosure.
+1. **Do NOT open a public GitHub issue** with exploit details.
+2. Report the finding privately to the repository maintainers via GitHub Security Advisories or direct maintainer contact.
+3. Include a description of the impact, minimal reproduction steps, and affected file references.
+4. Maintainers will review and coordinate remediation prior to public disclosure.

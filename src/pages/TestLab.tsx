@@ -1,8 +1,35 @@
 import React, { useState, useEffect } from 'react';
-import { collection, addDoc, onSnapshot, query, where, orderBy, deleteDoc, doc, serverTimestamp, updateDoc, getDocs, limit } from 'firebase/firestore';
+import {
+  collection,
+  addDoc,
+  onSnapshot,
+  query,
+  where,
+  orderBy,
+  deleteDoc,
+  doc,
+  serverTimestamp,
+  updateDoc,
+  limit,
+} from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import { useStore } from '../store/useStore';
-import { Plus, Trash2, Save, X, FlaskConical, Quote, Share2, History, ChevronUp, ChevronDown, GripVertical, Library, CheckCircle2, Edit3, Code } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  Save,
+  X,
+  Quote,
+  Share2,
+  History,
+  ChevronRight,
+  GripVertical,
+  Library,
+  Edit3,
+  Code,
+  AlertTriangle,
+  Copy,
+} from 'lucide-react';
 import { cn } from '../lib/utils';
 import { motion, AnimatePresence, Reorder } from 'motion/react';
 import { TEMPLATES, TestCardTemplate } from '../data/templates';
@@ -16,55 +43,57 @@ interface RubricMetric {
 }
 
 function DiffLines({ legacy, current }: { legacy: string; current: string }) {
-  const legacyLines = (legacy || "").split('\n');
-  const currentLines = (current || "").split('\n');
-  
-  const diffs = [];
+  const legacyLines = (legacy || '').split('\n');
+  const currentLines = (current || '').split('\n');
+
+  const diffs: Array<{ type: 'unchanged' | 'added' | 'removed'; text: string; lineNum: number }> = [];
   let i = 0;
   let j = 0;
-  
+
   while (i < legacyLines.length || j < currentLines.length) {
     const lLine = legacyLines[i];
     const cLine = currentLines[j];
-    
+
     if (lLine === cLine) {
       diffs.push({ type: 'unchanged', text: lLine, lineNum: i + 1 });
       i++;
       j++;
+    } else if (lLine !== undefined && (cLine === undefined || !currentLines.slice(j).includes(lLine))) {
+      diffs.push({ type: 'removed', text: lLine, lineNum: i + 1 });
+      i++;
+    } else if (cLine !== undefined && (lLine === undefined || !legacyLines.slice(i).includes(cLine))) {
+      diffs.push({ type: 'added', text: cLine, lineNum: j + 1 });
+      j++;
     } else {
-      if (lLine !== undefined && (cLine === undefined || !currentLines.slice(j).includes(lLine))) {
-        diffs.push({ type: 'removed', text: lLine, lineNum: i + 1 });
-        i++;
-      } else if (cLine !== undefined && (lLine === undefined || !legacyLines.slice(i).includes(cLine))) {
-        diffs.push({ type: 'added', text: cLine, lineNum: j + 1 });
-        j++;
-      } else {
-        diffs.push({ type: 'removed', text: lLine, lineNum: i + 1 });
-        diffs.push({ type: 'added', text: cLine, lineNum: j + 1 });
-        i++;
-        j++;
-      }
+      diffs.push({ type: 'removed', text: lLine, lineNum: i + 1 });
+      diffs.push({ type: 'added', text: cLine, lineNum: j + 1 });
+      i++;
+      j++;
     }
   }
 
   return (
-    <div className="font-mono text-[10px] leading-relaxed border border-slate-200 rounded-xl overflow-hidden bg-slate-950 text-slate-100 shadow-inner w-full">
-      <div className="bg-slate-900 border-b border-slate-800 px-4 py-2 text-[9px] font-black uppercase text-slate-500 tracking-wider">
-        Interactive Line-by-Line Code Diff
+    <div className="font-mono text-xs leading-relaxed border border-slate-800 rounded-xl overflow-hidden bg-slate-950 text-slate-100 w-full tabular-metrics">
+      <div className="bg-slate-900 border-b border-slate-800 px-4 py-2 text-[11px] font-semibold uppercase text-slate-400 tracking-wider">
+        Line-by-Line Prompt Diff
       </div>
       <div className="p-4 max-h-[350px] overflow-y-auto custom-scrollbar space-y-0.5">
         {diffs.map((d, idx) => (
-          <div 
-            key={idx} 
+          <div
+            key={idx}
             className={cn(
-              "flex gap-4 px-2 py-0.5 font-mono",
-              d.type === 'added' ? "bg-emerald-950/70 text-emerald-400 border-l-4 border-emerald-500" :
-              d.type === 'removed' ? "bg-rose-950/70 text-rose-400 border-l-4 border-rose-500 line-through" :
-              "text-slate-400 opacity-80"
+              'flex gap-3 px-2 py-0.5 rounded font-mono',
+              d.type === 'added'
+                ? 'bg-emerald-950/80 text-emerald-300'
+                : d.type === 'removed'
+                ? 'bg-rose-950/80 text-rose-300 line-through'
+                : 'text-slate-400 opacity-85'
             )}
           >
-            <span className="w-8 select-none text-slate-600 text-right">{d.lineNum}</span>
-            <span className="select-none w-3 text-center">{d.type === 'added' ? '+' : d.type === 'removed' ? '-' : ' '}</span>
+            <span className="w-8 select-none text-slate-500 text-right shrink-0">{d.lineNum}</span>
+            <span className="select-none w-3 text-center shrink-0">
+              {d.type === 'added' ? '+' : d.type === 'removed' ? '-' : ' '}
+            </span>
             <span className="whitespace-pre-wrap break-all">{d.text}</span>
           </div>
         ))}
@@ -82,7 +111,10 @@ export function TestLab() {
   const [showHistory, setShowHistory] = useState<string | null>(null);
   const [versions, setVersions] = useState<any[]>([]);
   const [comparingWith, setComparingWith] = useState<any | null>(null);
-  
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
   // Form state
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -90,11 +122,11 @@ export function TestLab() {
   const [independentVar, setIndependentVar] = useState('prompt');
   const [rubric, setRubric] = useState<RubricMetric[]>([
     { id: '1', name: 'clarity', max: 10, weight: 1 },
-    { id: '2', name: 'accuracy', max: 10, weight: 1 }
+    { id: '2', name: 'accuracy', max: 10, weight: 1 },
   ]);
   const [variants, setVariants] = useState<{ id: string; label: string; prompt_template: string }[]>([
     { id: 'A', label: 'Zero Shot', prompt_template: '' },
-    { id: 'B', label: 'Few Shot', prompt_template: '' }
+    { id: 'B', label: 'Few Shot', prompt_template: '' },
   ]);
   const [inputVariables, setInputVariables] = useState<string[]>(['idea']);
   const [isPublic, setIsPublic] = useState(false);
@@ -104,16 +136,17 @@ export function TestLab() {
     let unsub = () => {};
 
     if (auth.currentUser && auth.currentUser.uid === user.id) {
-      const q = query(collection(db, 'test_cards'), where('ownerId', '==', user.id), orderBy('createdAt', 'desc'));
+      const q = query(
+        collection(db, 'test_cards'),
+        where('ownerId', '==', user.id),
+        orderBy('createdAt', 'desc'),
+        limit(50)
+      );
       unsub = onSnapshot(
-        q, 
+        q,
         (snapshot) => {
-          const cards = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-          if (cards.length > 0) {
-            setTestCards(cards);
-          } else {
-            setTestCards(TEMPLATES as any);
-          }
+          const cards = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+          setTestCards(cards.length > 0 ? cards : (TEMPLATES as any));
         },
         (err) => {
           console.warn('Firestore test_cards listener fallback:', err.message);
@@ -132,15 +165,16 @@ export function TestLab() {
 
     if (auth.currentUser && auth.currentUser.uid === user.id) {
       const q = query(
-        collection(db, 'test_card_versions'), 
+        collection(db, 'test_card_versions'),
         where('testCardId', '==', showHistory),
         where('ownerId', '==', user.id),
-        orderBy('version', 'desc')
+        orderBy('version', 'desc'),
+        limit(50)
       );
       unsub = onSnapshot(
-        q, 
+        q,
         (snap) => {
-          setVersions(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+          setVersions(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
         },
         (err) => {
           console.warn('Firestore test_card_versions listener fallback:', err.message);
@@ -152,41 +186,62 @@ export function TestLab() {
   }, [showHistory, user]);
 
   const handleSave = async () => {
-    if (!name || !hypothesis) return;
+    setErrorMessage(null);
+    if (!name.trim() || !hypothesis.trim()) {
+      setErrorMessage('Protocol name and hypothesis are required.');
+      return;
+    }
 
+    if (!auth.currentUser || auth.currentUser.uid !== user?.id) {
+      setErrorMessage('Sign in with a standard or anonymous Firebase session to save custom protocols.');
+      return;
+    }
+
+    const cleanRubricEntries = rubric.filter((r) => r.name.trim().length > 0);
+    if (cleanRubricEntries.length === 0) {
+      setErrorMessage('Add at least one named rubric metric.');
+      return;
+    }
+
+    setIsSaving(true);
     try {
-      const rubricObj = rubric.reduce((acc, r) => ({ 
-        ...acc, 
-        [r.name]: { max: r.max, weight: r.weight } 
-      }), {});
-      
-      const inputSchema = inputVariables.reduce((acc, v) => ({ ...acc, [v]: 'string' }), {});
+      const rubricObj = cleanRubricEntries.reduce(
+        (acc, r) => ({
+          ...acc,
+          [r.name.trim()]: {
+            max: Number.isFinite(r.max) && r.max > 0 ? r.max : 10,
+            weight: Number.isFinite(r.weight) && r.weight > 0 ? r.weight : 1,
+          },
+        }),
+        {}
+      );
+
+      const cleanVars = inputVariables.map((v) => v.trim()).filter(Boolean);
+      const inputSchema = cleanVars.reduce((acc, v) => ({ ...acc, [v]: 'string' }), {});
 
       const cardData: any = {
-        name,
-        description,
-        hypothesis,
+        name: name.trim(),
+        description: description.trim(),
+        hypothesis: hypothesis.trim(),
         independent_variable: independentVar,
         variants,
         evaluation_rubric: rubricObj,
         input_schema: inputSchema,
-        ownerId: user?.id,
-        authorName: user?.email?.split('@')[0] || 'Unknown',
+        ownerId: user.id,
+        authorName: user.displayName || user.email?.split('@')[0] || 'Researcher',
         isPublic,
         updatedAt: serverTimestamp(),
       };
 
       if (editingId) {
-        // Increment version and save
-        const currentCard = testCards.find(c => c.id === editingId);
+        const currentCard = testCards.find((c) => c.id === editingId);
         const newVersion = (currentCard?.version || 1) + 1;
-        
-        // Save current card's state to versions collection first before making updates
-        if (currentCard) {
+
+        if (currentCard?.ownerId === user.id) {
           await addDoc(collection(db, 'test_card_versions'), {
             testCardId: editingId,
             version: currentCard.version || 1,
-            ownerId: user?.id,
+            ownerId: user.id,
             data: {
               name: currentCard.name,
               description: currentCard.description || '',
@@ -197,14 +252,14 @@ export function TestLab() {
               input_schema: currentCard.input_schema || {},
               isPublic: currentCard.isPublic || false,
             },
-            createdAt: serverTimestamp()
+            createdAt: serverTimestamp(),
+          });
+
+          await updateDoc(doc(db, 'test_cards', editingId), {
+            ...cardData,
+            version: newVersion,
           });
         }
-
-        await updateDoc(doc(db, 'test_cards', editingId), {
-          ...cardData,
-          version: newVersion
-        });
       } else {
         await addDoc(collection(db, 'test_cards'), {
           ...cardData,
@@ -214,29 +269,31 @@ export function TestLab() {
       }
 
       resetForm();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Failed to save test card:', error);
+      setErrorMessage(error?.message || 'Unable to save protocol to Firestore.');
+    } finally {
+      setIsSaving(false);
     }
   };
 
   const handleSelectTemplate = (template: TestCardTemplate) => {
+    setEditingId(null);
+    setErrorMessage(null);
     setName(template.name);
     setDescription(template.description);
     setHypothesis(template.hypothesis);
     setIndependentVar(template.independent_variable);
-    setVariants(template.variants);
-    
-    const rubricArr = Object.entries(template.evaluation_rubric).map(([name, config], idx) => ({
-      id: Math.random().toString(),
-      name,
+    setVariants(template.variants.map((v) => ({ ...v })));
+
+    const rubricArr = Object.entries(template.evaluation_rubric).map(([metricName, config], idx) => ({
+      id: `${idx}-${metricName}`,
+      name: metricName,
       max: config.max,
-      weight: config.weight
+      weight: config.weight,
     }));
     setRubric(rubricArr);
-    
-    const placeholders = Object.keys(template.input_schema);
-    setInputVariables(placeholders);
-    
+    setInputVariables(Object.keys(template.input_schema || {}));
     setShowTemplates(false);
     setIsAdding(true);
   };
@@ -244,142 +301,183 @@ export function TestLab() {
   const resetForm = () => {
     setIsAdding(false);
     setEditingId(null);
+    setErrorMessage(null);
+    setShowHistory(null);
     setName('');
     setDescription('');
     setHypothesis('');
-    setRubric([{ id: '1', name: 'clarity', max: 10, weight: 1 }, { id: '2', name: 'accuracy', max: 10, weight: 1 }]);
+    setIndependentVar('prompt');
+    setInputVariables(['idea']);
+    setRubric([
+      { id: '1', name: 'clarity', max: 10, weight: 1 },
+      { id: '2', name: 'accuracy', max: 10, weight: 1 },
+    ]);
     setVariants([
-      { id: 'A', label: 'Variant A', prompt_template: '' },
-      { id: 'B', label: 'Variant B', prompt_template: '' }
+      { id: 'A', label: 'Zero Shot', prompt_template: '' },
+      { id: 'B', label: 'Few Shot', prompt_template: '' },
     ]);
     setIsPublic(false);
   };
 
   const handleEdit = (card: any) => {
-    setEditingId(card.id);
-    setName(card.name);
+    const isOwnedRecord = Boolean(card.ownerId && user?.id && card.ownerId === user.id);
+    setEditingId(isOwnedRecord ? card.id : null);
+    setErrorMessage(null);
+    setName(isOwnedRecord ? card.name : `${card.name} (Custom)`);
     setDescription(card.description || '');
-    setHypothesis(card.hypothesis);
-    setIndependentVar(card.independent_variable);
-    setIsPublic(card.isPublic || false);
-    setVariants(card.variants);
-    
-    // Convert rubric object back to array for UI
-    const rubricArr = Object.entries(card.evaluation_rubric).map(([name, config]: [string, any], idx) => ({
+    setHypothesis(card.hypothesis || '');
+    setIndependentVar(card.independent_variable || 'prompt');
+    setIsPublic(isOwnedRecord ? Boolean(card.isPublic) : false);
+    setVariants((card.variants || []).map((v: any) => ({ ...v })));
+    setInputVariables(Object.keys(card.input_schema || {}));
+
+    const rubricArr = Object.entries(card.evaluation_rubric || {}).map(([metricName, config]: [string, any], idx) => ({
       id: String(idx),
-      name,
-      max: config.max,
-      weight: config.weight || 1
+      name: metricName,
+      max: config?.max ?? 10,
+      weight: config?.weight ?? 1,
     }));
     setRubric(rubricArr);
     setIsAdding(true);
   };
 
-  const handleRevert = async (versionData: any) => {
+  const handleRevert = (versionData: any) => {
     if (!editingId) return;
-    
+
     setName(versionData.name || '');
     setDescription(versionData.description || '');
     setHypothesis(versionData.hypothesis || '');
     setIndependentVar(versionData.independent_variable || 'prompt');
-    setIsPublic(versionData.isPublic || false);
-    setVariants(versionData.variants || []);
-    
-    // Rubric handling
+    setIsPublic(Boolean(versionData.isPublic));
+    setVariants((versionData.variants || []).map((v: any) => ({ ...v })));
+
     const rubricArr = Object.entries(versionData.evaluation_rubric || {}).map(([metricName, config]: [string, any], idx) => ({
-      id: String(idx) + Math.random().toString(),
+      id: `${idx}-${metricName}`,
       name: metricName,
-      max: config.max ?? 10,
-      weight: config.weight ?? 1
+      max: config?.max ?? 10,
+      weight: config?.weight ?? 1,
     }));
     setRubric(rubricArr);
-    
-    // Input Schema handling
+
     const placeholders = Object.keys(versionData.input_schema || {});
     setInputVariables(placeholders.length > 0 ? placeholders : ['idea']);
-    
     setShowHistory(null);
   };
 
-  const handleDelete = async (id: string) => {
-    if (confirm('Permanently decommission this protocol?')) {
-      await deleteDoc(doc(db, 'test_cards', id));
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      await deleteDoc(doc(db, 'test_cards', deleteTarget.id));
+      setDeleteTarget(null);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Could not delete protocol.');
+      setDeleteTarget(null);
     }
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 pb-16">
       <header className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4">
         <div>
-          <h2 className="text-2xl font-bold tracking-tighter uppercase italic">Test Lab</h2>
-          <p className="text-xs font-mono opacity-60 uppercase">DESIGN_REPRODUCIBLE_EXPERIMENTAL_PROTOCOLS</p>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Test Lab</h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Design reproducible A/B prompt protocols, weighted rubrics, and versioned templates.
+          </p>
         </div>
         {!isAdding && !showTemplates && (
           <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
-            <button 
+            <button
+              type="button"
               onClick={() => setShowTemplates(true)}
-              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-indigo-600 transition-all text-xs font-bold uppercase tracking-tight flex items-center justify-center gap-2 shadow-sm w-full sm:w-auto"
+              className="px-4 py-2.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 hover:text-indigo-600 transition-colors text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
             >
-              <Library size={16} />
-              BROWSE_TEMPLATES
+              <Library size={15} />
+              Browse Templates
             </button>
-            <button 
-              onClick={() => setIsAdding(true)}
+            <button
+              type="button"
+              onClick={() => {
+                resetForm();
+                setIsAdding(true);
+              }}
               className="lab-button flex items-center justify-center gap-2 w-full sm:w-auto"
             >
               <Plus size={16} />
-              CREATE_NEW_PROTOCOL
+              New Protocol
             </button>
           </div>
         )}
       </header>
 
+      {errorMessage && (
+        <div
+          role="alert"
+          className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-start justify-between gap-3 text-xs text-red-800"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle size={15} className="text-red-600 shrink-0 mt-0.5" />
+            <span>{errorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            aria-label="Dismiss error"
+            className="text-red-500 hover:text-red-800"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       <AnimatePresence>
         {showTemplates && (
-          <motion.div 
-            initial={{ opacity: 0, y: 20 }}
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 20 }}
-            className="space-y-6 mb-12"
+            exit={{ opacity: 0, y: 12 }}
+            className="space-y-5"
           >
-            <div className="flex justify-between items-center mb-6">
-               <div>
-                 <h3 className="text-sm font-bold text-slate-900 uppercase tracking-widest flex items-center gap-2">
-                   <Library size={14} className="text-indigo-500" />
-                   Protocol Blueprint Library
-                 </h3>
-                 <p className="text-[10px] text-slate-400 font-medium">SELECT_A_BLUEPRINT_TO_FAST_TRACK_RESEARCH</p>
-               </div>
-               <button onClick={() => setShowTemplates(false)} className="text-slate-400 hover:text-slate-900"><X size={20} /></button>
+            <div className="flex justify-between items-center">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Library size={15} className="text-indigo-600" />
+                  Protocol Blueprint Library
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">Select a starter blueprint to customize in your workspace.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTemplates(false)}
+                className="text-slate-400 hover:text-slate-900 p-1"
+              >
+                <X size={18} />
+              </button>
             </div>
-            
+
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {TEMPLATES.map((template) => (
-                <div 
+                <div
                   key={template.id}
-                  className="bg-white border border-slate-200 rounded-2xl p-6 hover:border-indigo-400 transition-all group flex flex-col"
+                  className="lab-card hover:border-indigo-300 transition-colors group flex flex-col"
                 >
-                  <div className="flex justify-between items-start mb-4">
-                    <span className="px-2 py-0.5 bg-indigo-50 text-indigo-600 text-[8px] font-bold uppercase rounded tracking-widest border border-indigo-100">
-                      {template.category}
-                    </span>
+                  <div className="text-xs font-semibold text-indigo-600 mb-2 capitalize">
+                    {template.category.toLowerCase()}
                   </div>
-                  <h4 className="text-sm font-bold text-slate-900 mb-2 truncate group-hover:text-indigo-600 transition-colors">{template.name}</h4>
-                  <p className="text-[10px] text-slate-500 leading-relaxed mb-6 flex-1 line-clamp-3 italic">"{template.description}"</p>
-                  
+                  <h4 className="text-sm font-bold text-slate-900 mb-2 line-clamp-1 group-hover:text-indigo-600 transition-colors">
+                    {template.name}
+                  </h4>
+                  <p className="text-xs text-slate-500 leading-relaxed mb-6 flex-1 line-clamp-3">
+                    {template.description}
+                  </p>
+
                   <div className="flex items-center justify-between pt-4 border-t border-slate-100">
-                    <div className="flex -space-x-2">
-                      {template.variants.map((v, i) => (
-                        <div key={v.id} className="w-6 h-6 rounded-full bg-slate-100 border-2 border-white flex items-center justify-center text-[8px] font-bold text-slate-400">
-                          {v.id}
-                        </div>
-                      ))}
-                    </div>
-                    <button 
+                    <span className="text-xs text-slate-500 tabular-metrics">{template.variants.length} variants</span>
+                    <button
+                      type="button"
                       onClick={() => handleSelectTemplate(template)}
-                      className="text-[10px] font-bold text-indigo-600 hover:underline flex items-center gap-1"
+                      className="text-xs font-semibold text-indigo-600 hover:underline flex items-center gap-1"
                     >
-                      SELECT_PROTOCOL <ChevronUp size={12} className="rotate-90" />
+                      Use Blueprint <ChevronRight size={13} />
                     </button>
                   </div>
                 </div>
@@ -392,159 +490,203 @@ export function TestLab() {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         <AnimatePresence>
           {isAdding && (
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.98, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.98, y: 10 }}
-              className="md:col-span-2 lg:col-span-3 lab-card border-indigo-500/30 bg-white p-4 sm:p-6 lg:p-8 shadow-2xl relative overflow-hidden"
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              className="md:col-span-2 lg:col-span-3 lab-card border-indigo-200 bg-white p-5 sm:p-8 relative overflow-hidden"
             >
-              <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/5 rounded-full blur-3xl -mr-32 -mt-32" />
-              <div className="flex justify-between mb-8 relative z-10">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-                  <h3 className="text-xl font-bold uppercase tracking-tight text-slate-800">
-                    {editingId ? 'Modify Protocol' : 'Protocol Configuration'}
+              <div className="flex justify-between items-start mb-6 gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <h3 className="text-lg font-bold text-slate-900">
+                    {editingId ? 'Modify Protocol' : 'Create Protocol'}
                   </h3>
                   {editingId && (
-                    <button 
+                    <button
+                      type="button"
                       onClick={() => setShowHistory(editingId)}
-                      className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600 transition-all text-[10px] font-bold uppercase w-fit"
+                      className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition-colors text-xs font-semibold w-fit"
                     >
-                      <History size={12} /> View Versions
+                      <History size={13} /> Version History
                     </button>
                   )}
                 </div>
-                <button 
-                  onClick={resetForm} 
-                  className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors text-slate-400 shrink-0"
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  aria-label="Close editor"
+                  className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-slate-100 transition-colors text-slate-400 hover:text-slate-900 shrink-0"
                 >
-                  <X size={20} />
+                  <X size={18} />
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 relative z-10">
-                <div className="space-y-6">
-                  <div className="grid-header">Basic Definitions</div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-10">
+                <div className="space-y-5">
+                  <div className="grid-header">Protocol Definitions</div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1">Protocol Name</label>
-                      <input 
-                        value={name} onChange={e => setName(e.target.value)}
-                        className="lab-input" placeholder="e.g. PRD_GENERATOR_V1" 
+                      <label className="text-xs font-semibold text-slate-600 block mb-1.5">Protocol Name</label>
+                      <input
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        className="lab-input text-xs"
+                        placeholder="e.g. Structured JSON Extractor v1"
                       />
                     </div>
                     <div className="flex items-end pb-1">
-                      <label className="flex items-center gap-3 cursor-pointer group">
-                        <div className={cn(
-                          "w-10 h-5 rounded-full transition-all relative border",
-                          isPublic ? "bg-indigo-600 border-indigo-600" : "bg-slate-100 border-slate-200"
-                        )}>
-                          <div className={cn(
-                            "absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all shadow-sm",
-                            isPublic ? "left-5.5" : "left-0.5"
-                          )} />
+                      <label className="flex items-center gap-3 cursor-pointer">
+                        <div
+                          className={cn(
+                            'w-10 h-5 rounded-full transition-colors relative border',
+                            isPublic ? 'bg-indigo-600 border-indigo-600' : 'bg-slate-100 border-slate-300'
+                          )}
+                        >
+                          <div
+                            className={cn(
+                              'absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-all shadow-sm',
+                              isPublic ? 'left-5' : 'left-0.5'
+                            )}
+                          />
                         </div>
-                        <input 
-                          type="checkbox" className="hidden"
-                          checked={isPublic} onChange={e => setIsPublic(e.target.checked)}
+                        <input
+                          type="checkbox"
+                          className="hidden"
+                          checked={isPublic}
+                          onChange={(e) => setIsPublic(e.target.checked)}
                         />
                         <div className="flex flex-col">
-                          <span className="text-[10px] font-bold text-slate-700 uppercase tracking-tight">Public Registry</span>
-                          <span className="text-[8px] text-slate-400 italic">Allow others to import this protocol</span>
+                          <span className="text-xs font-semibold text-slate-800">Publish to Registry</span>
+                          <span className="text-[11px] text-slate-500">Allow others to import this blueprint</span>
                         </div>
                       </label>
                     </div>
                   </div>
+
                   <div>
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1">Hypothesis</label>
-                    <textarea 
-                      value={hypothesis} onChange={e => setHypothesis(e.target.value)}
-                      className="lab-input min-h-[80px] font-medium italic text-slate-600" 
-                      placeholder="e.g. Few-shot prompting improves structural cohesion..." 
+                    <label className="text-xs font-semibold text-slate-600 block mb-1.5">Description</label>
+                    <input
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      className="lab-input text-xs"
+                      placeholder="Short summary of what this experiment tests..."
                     />
                   </div>
-                  
-                  <div className="grid grid-cols-2 gap-4">
+
+                  <div>
+                    <label className="text-xs font-semibold text-slate-600 block mb-1.5">Hypothesis</label>
+                    <textarea
+                      value={hypothesis}
+                      onChange={(e) => setHypothesis(e.target.value)}
+                      className="lab-input min-h-[80px] text-xs text-slate-700"
+                      placeholder="e.g. Few-shot prompting improves schema adherence and structural accuracy..."
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1">Independent Variable</label>
-                      <select 
-                        value={independentVar} onChange={e => setIndependentVar(e.target.value)}
-                        className="lab-input h-[42px] font-semibold text-slate-700 appearance-none bg-[url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20fill%3D%27none%20viewBox%3D%270%200%2020%2020%27%3E%3Cpath%20stroke%3D%27%236b7280%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%20stroke-width%3D%271.5%27%20d%3D%27m6%208%204%204%204-4%27%2F%3E%3C%2Fsvg%3E')] bg-[length:1.25rem_1.25rem] bg-[right_0.5rem_center] bg-no-repeat"
+                      <label className="text-xs font-semibold text-slate-600 block mb-1.5">
+                        Independent Variable
+                      </label>
+                      <select
+                        value={independentVar}
+                        onChange={(e) => setIndependentVar(e.target.value)}
+                        className="lab-input h-10 text-xs font-medium text-slate-700"
                       >
-                        {['prompt', 'model', 'role', 'reasoning_strategy', 'parameter'].map(v => (
-                          <option key={v} value={v}>{v.toUpperCase()}</option>
+                        {[
+                          { id: 'prompt', label: 'Prompt Structure' },
+                          { id: 'model', label: 'Model Architecture' },
+                          { id: 'role', label: 'System Persona' },
+                          { id: 'reasoning_strategy', label: 'Reasoning Strategy' },
+                          { id: 'parameter', label: 'Hyperparameters' },
+                        ].map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
                         ))}
                       </select>
-                      <div className="mt-2 text-[9px] text-indigo-600 font-bold leading-relaxed uppercase tracking-widest bg-indigo-50 border border-indigo-100/60 p-1.5 rounded-lg">
-                        {independentVar === 'parameter' && "⚡ Custom Parameters: Temperature range [0.0 - 1.0], top_p, top_k, max_tokens."}
-                        {independentVar === 'model' && "🧠 Contender Models: gemini-3.5-flash vs gemini-3.1-pro-preview."}
-                        {independentVar === 'role' && "👤 Personas: Specific float temperature system behaviors and instruction sets."}
-                        {independentVar === 'reasoning_strategy' && "🔍 Reasoning Levels: Low (low latency) vs High (high analytical logic)."}
-                        {independentVar === 'prompt' && "✍️ Template Variations: Structured variants of instruction formatting."}
-                      </div>
                     </div>
                     <div>
-                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block mb-1">Input Placeholders</label>
-                      <input 
-                        value={inputVariables.join(',')} 
-                        onChange={e => setInputVariables(e.target.value.split(',').map(s => s.trim()))}
-                        className="lab-input" placeholder="idea, constraint..." 
+                      <label className="text-xs font-semibold text-slate-600 block mb-1.5">
+                        Template Placeholders
+                      </label>
+                      <input
+                        value={inputVariables.join(', ')}
+                        onChange={(e) => setInputVariables(e.target.value.split(',').map((s) => s.trim()))}
+                        className="lab-input h-10 text-xs font-mono"
+                        placeholder="idea, constraint"
                       />
                     </div>
                   </div>
 
-                  <div className="space-y-4">
+                  <div className="space-y-3">
                     <div className="grid-header flex justify-between items-center">
                       <span>Evaluation Rubric (Weighted)</span>
-                      <button 
-                        onClick={() => setRubric([...rubric, { id: Math.random().toString(), name: '', max: 10, weight: 1 }])} 
-                        className="text-[10px] font-bold text-indigo-600 hover:underline"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRubric([...rubric, { id: String(Date.now()), name: '', max: 10, weight: 1 }])
+                        }
+                        className="text-xs font-semibold text-indigo-600 hover:underline normal-case tracking-normal"
                       >
-                        + ADD_METRIC
+                        + Add Metric
                       </button>
                     </div>
 
                     <Reorder.Group axis="y" values={rubric} onReorder={setRubric} className="space-y-2">
                       {rubric.map((r, i) => (
-                        <Reorder.Item key={r.id} value={r} className="flex gap-2 group/metric items-center bg-slate-50 p-2 rounded-lg border border-slate-100">
-                          <div className="cursor-grab active:cursor-grabbing text-slate-300">
+                        <Reorder.Item
+                          key={r.id}
+                          value={r}
+                          className="flex gap-2 items-center bg-slate-50 p-2 rounded-lg border border-slate-200 tabular-metrics"
+                        >
+                          <div className="cursor-grab active:cursor-grabbing text-slate-400">
                             <GripVertical size={14} />
                           </div>
-                          <input 
-                            value={r.name} 
-                            onChange={e => {
-                              const newR = [...rubric];
-                              newR[i].name = e.target.value;
-                              setRubric(newR);
+                          <input
+                            value={r.name}
+                            onChange={(e) => {
+                              const next = [...rubric];
+                              next[i] = { ...next[i], name: e.target.value };
+                              setRubric(next);
                             }}
-                            className="lab-input text-[11px] font-bold uppercase tracking-tight flex-1" placeholder="Metric" 
+                            className="lab-input text-xs font-medium flex-1"
+                            placeholder="Metric name"
                           />
                           <div className="flex items-center gap-1">
-                            <span className="text-[8px] font-bold text-slate-400">MAX</span>
-                            <input 
-                              type="number" value={r.max} 
-                              onChange={e => {
-                                const newR = [...rubric];
-                                newR[i].max = Number(e.target.value);
-                                setRubric(newR);
+                            <span className="text-[11px] font-medium text-slate-500">Max</span>
+                            <input
+                              type="number"
+                              min={1}
+                              value={r.max}
+                              onChange={(e) => {
+                                const next = [...rubric];
+                                next[i] = { ...next[i], max: Number(e.target.value) || 1 };
+                                setRubric(next);
                               }}
-                              className="lab-input w-14 text-[11px] font-bold" 
+                              className="lab-input w-16 text-xs font-mono"
                             />
                           </div>
                           <div className="flex items-center gap-1">
-                            <span className="text-[8px] font-bold text-slate-400">WEIGHT</span>
-                            <input 
-                              type="number" value={r.weight} 
-                              onChange={e => {
-                                const newR = [...rubric];
-                                newR[i].weight = Number(e.target.value);
-                                setRubric(newR);
+                            <span className="text-[11px] font-medium text-slate-500">Weight</span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              min={0.1}
+                              value={r.weight}
+                              onChange={(e) => {
+                                const next = [...rubric];
+                                next[i] = { ...next[i], weight: Number(e.target.value) || 1 };
+                                setRubric(next);
                               }}
-                              className="lab-input w-14 text-[11px] font-bold" 
+                              className="lab-input w-16 text-xs font-mono"
                             />
                           </div>
-                          <button 
-                            onClick={() => setRubric(rubric.filter((_, idx) => idx !== i))} 
-                            className="text-slate-300 hover:text-red-500 transition-colors px-1"
+                          <button
+                            type="button"
+                            onClick={() => setRubric(rubric.filter((_, idx) => idx !== i))}
+                            aria-label="Remove metric"
+                            className="text-slate-400 hover:text-red-600 transition-colors px-1"
                           >
                             <Trash2 size={14} />
                           </button>
@@ -554,69 +696,91 @@ export function TestLab() {
                   </div>
                 </div>
 
-                <div className="space-y-8">
-                  <div className="grid-header">Variant Definitions</div>
-                    <div className="space-y-12">
-                      {variants.map((v, i) => (
-                        <PromptEditor 
-                          key={v.id}
-                          label={`Variant ${v.id}: ${v.label}`}
-                          value={v.prompt_template}
-                          knownVariables={inputVariables}
-                          onChange={(val) => {
-                            const newV = [...variants];
-                            newV[i].prompt_template = val;
-                            setVariants(newV);
-                          }}
-                          placeholder={`Enter baseline prompt for ${v.label}...`}
-                        />
-                      ))}
-                    </div>
-                  
-                  <div className="pt-4 flex flex-col gap-3">
-                    <button onClick={handleSave} className="lab-button flex-1 flex items-center justify-center gap-2 shadow-lg shadow-indigo-200 py-3 text-xs uppercase font-extrabold tracking-widest">
-                      <Save size={16} />
-                      {editingId ? 'COMMIT_CHANGES_AND_INCREMENT_VERSION' : 'CREATE_PROTOCOL'}
-                    </button>
-                    <button 
-                      onClick={resetForm} 
-                      className="w-full py-2 rounded-lg text-xs font-bold text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-all uppercase tracking-widest"
+                <div className="space-y-6">
+                  <div className="grid-header">Prompt Variants</div>
+                  <div className="space-y-8">
+                    {variants.map((v, i) => (
+                      <PromptEditor
+                        key={v.id}
+                        label={`Variant ${v.id}: ${v.label}`}
+                        value={v.prompt_template}
+                        knownVariables={inputVariables.filter(Boolean)}
+                        onChange={(val) => {
+                          const next = [...variants];
+                          next[i] = { ...next[i], prompt_template: val };
+                          setVariants(next);
+                        }}
+                        placeholder={`Enter prompt template for ${v.label}...`}
+                      />
+                    ))}
+                  </div>
+
+                  <div className="pt-2 flex flex-col sm:flex-row gap-3">
+                    <button
+                      type="button"
+                      onClick={handleSave}
+                      disabled={isSaving}
+                      className="lab-button flex-1 flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                     >
-                      Discard & Exit
+                      <Save size={15} />
+                      {isSaving
+                        ? 'Saving...'
+                        : editingId
+                        ? 'Save Changes & Increment Version'
+                        : 'Create Protocol'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetForm}
+                      className="px-4 py-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors"
+                    >
+                      Cancel
                     </button>
                   </div>
                 </div>
               </div>
 
-              {/* Version History Sidebar */}
+              {/* Version History Drawer */}
               <AnimatePresence>
                 {showHistory && (
-                  <motion.div 
-                    initial={{ x: '100%' }} animate={{ x: 0 }} exit={{ x: '100%' }}
-                    className="absolute inset-y-0 right-0 w-80 bg-slate-900 shadow-2xl z-50 p-6 flex flex-col border-l border-slate-800"
+                  <motion.div
+                    initial={{ x: '100%' }}
+                    animate={{ x: 0 }}
+                    exit={{ x: '100%' }}
+                    className="absolute inset-y-0 right-0 w-80 bg-slate-900 shadow-2xl z-40 p-6 flex flex-col border-l border-slate-800"
                   >
-                    <div className="flex justify-between items-center mb-8">
-                      <h4 className="text-sm font-bold text-white uppercase tracking-widest">Version History</h4>
-                      <button onClick={() => setShowHistory(null)} className="text-slate-500 hover:text-white"><X size={18} /></button>
+                    <div className="flex justify-between items-center mb-6">
+                      <h4 className="text-sm font-bold text-white">Version History</h4>
+                      <button
+                        type="button"
+                        onClick={() => setShowHistory(null)}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X size={18} />
+                      </button>
                     </div>
-                    <div className="flex-1 overflow-y-auto custom-scrollbar space-y-4">
+                    <div className="flex-1 overflow-y-auto custom-scrollbar space-y-3">
                       {versions.map((v) => (
                         <div key={v.id} className="p-4 rounded-xl bg-slate-800 border border-slate-700 space-y-3">
-                          <div className="flex justify-between items-center">
-                            <span className="text-[10px] font-bold text-indigo-400">VERSION {v.version}</span>
-                            <span className="text-[9px] text-slate-500">{v.createdAt?.toDate().toLocaleDateString()}</span>
+                          <div className="flex justify-between items-center text-xs tabular-metrics">
+                            <span className="font-bold text-indigo-400">Version {v.version}</span>
+                            <span className="text-slate-400">
+                              {v.createdAt?.toDate ? v.createdAt.toDate().toLocaleDateString() : ''}
+                            </span>
                           </div>
-                          <p className="text-[10px] text-slate-400 line-clamp-2 italic">"{v.data.hypothesis}"</p>
+                          <p className="text-xs text-slate-300 line-clamp-2 italic">"{v.data?.hypothesis}"</p>
                           <div className="grid grid-cols-2 gap-2">
-                            <button 
+                            <button
+                              type="button"
                               onClick={() => handleRevert(v.data)}
-                              className="py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-[10px] font-bold text-white transition-all uppercase"
+                              className="py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-semibold text-white transition-colors"
                             >
                               Restore
                             </button>
-                            <button 
+                            <button
+                              type="button"
                               onClick={() => setComparingWith(v.data)}
-                              className="py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-[10px] font-bold text-white transition-all uppercase"
+                              className="py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition-colors"
                             >
                               Compare
                             </button>
@@ -624,9 +788,9 @@ export function TestLab() {
                         </div>
                       ))}
                       {versions.length === 0 && (
-                        <div className="text-center py-20 opacity-30">
-                          <History size={32} className="mx-auto mb-2" />
-                          <p className="text-[10px] font-bold uppercase tracking-widest">No versions found</p>
+                        <div className="text-center py-16 text-slate-500">
+                          <History size={28} className="mx-auto mb-2 opacity-50" />
+                          <p className="text-xs font-medium">No previous versions recorded</p>
                         </div>
                       )}
                     </div>
@@ -636,155 +800,211 @@ export function TestLab() {
             </motion.div>
           )}
 
-          {testCards.map((card) => (
-            <motion.div 
-              layout
-              key={card.id} 
-              className="lab-card group relative hover:border-indigo-400/50 transition-all duration-300 hover:shadow-xl hover:shadow-indigo-500/5 flex flex-col"
-            >
-              <div className="flex justify-between items-start mb-4">
-                <div className="flex items-center gap-2">
-                  <div className="bg-slate-50 border border-slate-200 text-slate-500 px-2 py-0.5 text-[8px] font-bold uppercase rounded tracking-widest">
-                    V{card.version || 1}
+          {testCards.map((card) => {
+            const isOwned = Boolean(card.ownerId && user?.id && card.ownerId === user.id);
+            return (
+              <motion.div
+                layout
+                key={card.id}
+                className="lab-card group relative hover:border-indigo-300 transition-colors flex flex-col"
+              >
+                <div className="flex justify-between items-start mb-3">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 tabular-metrics">
+                    <span className="font-mono font-semibold text-slate-700">v{card.version || 1}</span>
+                    {card.isPublic && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-indigo-600 font-medium inline-flex items-center gap-1">
+                          <Share2 size={11} /> Public
+                        </span>
+                      </>
+                    )}
+                    {!isOwned && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Starter Blueprint</span>
+                      </>
+                    )}
                   </div>
-                  {card.isPublic && (
-                    <div className="bg-indigo-50 border border-indigo-100 text-indigo-600 px-2 py-0.5 text-[8px] font-bold uppercase rounded tracking-widest flex items-center gap-1">
-                      <Share2 size={8} /> Public
-                    </div>
-                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleEdit(card)}
+                      title={isOwned ? 'Edit protocol' : 'Clone & customize starter'}
+                      className="text-slate-400 hover:text-indigo-600 transition-colors p-1"
+                    >
+                      {isOwned ? <Edit3 size={14} /> : <Copy size={14} />}
+                    </button>
+                    {isOwned && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget({ id: card.id, name: card.name })}
+                        title="Delete protocol"
+                        className="text-slate-400 hover:text-red-600 transition-colors p-1"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <button onClick={() => handleEdit(card)} className="text-slate-300 hover:text-indigo-600 transition-colors">
-                    <Edit3 size={14} />
-                  </button>
-                  <button onClick={() => handleDelete(card.id)} className="text-slate-300 hover:text-red-500 transition-colors">
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </div>
 
-              <h3 className="text-[17px] font-bold text-slate-900 mb-1 truncate leading-tight">
-                {card.name}
-              </h3>
-              <p className="text-[11px] font-medium text-slate-400 mb-6 h-8 line-clamp-2 overflow-hidden italic leading-relaxed">
-                {card.description || 'No description provided.'}
-              </p>
+                <h3 className="text-base font-bold text-slate-900 mb-1.5 truncate">{card.name}</h3>
+                <p className="text-xs text-slate-500 mb-4 line-clamp-2 min-h-[2.25rem] leading-relaxed">
+                  {card.description || 'No description provided.'}
+                </p>
 
-              <div className="space-y-4 mb-8 flex-1">
-                <div className="flex items-start gap-2 bg-slate-50 p-3 rounded-xl border border-slate-100 italic text-[11px] font-medium text-slate-600 leading-relaxed shadow-inner">
+                <div className="flex items-start gap-2 bg-slate-50 p-3 rounded-lg border border-slate-100 italic text-xs text-slate-600 leading-relaxed mb-5 flex-1">
                   <Quote size={12} className="text-indigo-500 shrink-0 mt-0.5" />
                   <span className="line-clamp-3">{card.hypothesis}</span>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-3 mt-auto">
-                <div className="bg-slate-50 border border-slate-100 rounded-lg p-2 text-center">
-                  <div className="text-[8px] font-bold text-slate-400 uppercase tracking-widest">Variable</div>
-                  <div className="text-[10px] font-bold text-slate-700 mt-0.5">{card.independent_variable.toUpperCase()}</div>
+                <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-slate-500 capitalize tabular-metrics">
+                  <span>{String(card.independent_variable).replace(/_/g, ' ')}</span>
+                  <span>
+                    {Object.values(card.evaluation_rubric || {}).some((r: any) => (r?.weight ?? 1) !== 1)
+                      ? 'Weighted Rubric'
+                      : 'Equal Rubric'}
+                  </span>
                 </div>
-                <div className="bg-slate-50 border border-slate-100 rounded-lg p-2 text-center">
-                  <div className="text-[8px] font-bold text-slate-400 uppercase tracking-widest">Weights Applied</div>
-                  <div className="text-[10px] font-bold text-slate-700 mt-0.5">
-                    {Object.values(card.evaluation_rubric).some((r: any) => r.weight > 1) ? 'COMPLEX' : 'STANDARD'}
-                  </div>
-                </div>
-              </div>
-            </motion.div>
-          ))}
+              </motion.div>
+            );
+          })}
         </AnimatePresence>
       </div>
+
+      {/* Delete Confirmation Modal */}
+      <AnimatePresence>
+        {deleteTarget && (
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={18} />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Delete Protocol</h3>
+                  <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                    Are you sure you want to permanently remove <strong>{deleteTarget.name}</strong>? Existing history
+                    records remain intact, but this protocol cannot be recovered.
+                  </p>
+                </div>
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDelete}
+                  className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+                >
+                  Delete Protocol
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* Comparison Modal */}
       <AnimatePresence>
         {comparingWith && (
-          <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-md z-[100] flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95 }}
+          <div className="fixed inset-0 bg-slate-900/75 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white border border-slate-200 rounded-2xl w-full max-w-5xl max-h-[90vh] overflow-hidden shadow-2xl flex flex-col"
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[90vh] overflow-hidden shadow-2xl flex flex-col"
             >
-              <div className="p-6 border-b border-slate-100 flex justify-between items-center bg-slate-50">
+              <div className="p-5 border-b border-slate-200 flex justify-between items-center bg-slate-50">
                 <div>
-                  <div className="text-[9px] font-bold text-slate-400 uppercase tracking-widest font-mono">Protocol Auditor</div>
-                  <h3 className="text-lg font-extrabold text-slate-900 leading-tight mt-1">Comparison: Current draft vs Version Registry</h3>
+                  <div className="text-xs font-medium text-slate-500">Protocol Version Diff</div>
+                  <h3 className="text-base font-bold text-slate-900 mt-0.5">Current Draft vs Saved Version</h3>
                 </div>
-                <button 
+                <button
+                  type="button"
                   onClick={() => setComparingWith(null)}
-                  className="w-8 h-8 rounded-full bg-white hover:bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-900 transition-all"
+                  className="w-8 h-8 rounded-full bg-white hover:bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-900 transition-colors"
                 >
                   <X size={16} />
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-8 bg-slate-50/30">
-                <div className="space-y-8">
-                  {/* Metadata Row */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                      <div className="text-[9px] font-bold text-slate-400 uppercase tracking-widest font-mono mb-1">Legacy Hypothesis</div>
-                      <p className="text-xs text-slate-500 italic leading-relaxed font-medium">"{comparingWith.hypothesis}"</p>
-                    </div>
-                    <div className={cn(
-                      "p-4 rounded-xl border",
-                      hypothesis !== comparingWith.hypothesis ? "bg-indigo-50/50 border-indigo-100 text-indigo-950" : "bg-slate-50 border-slate-200"
-                    )}>
-                      <div className="text-[9px] font-bold text-slate-400 uppercase tracking-widest font-mono mb-1">Current Draft Hypothesis</div>
-                      <p className={cn(
-                        "text-xs leading-relaxed font-medium",
-                        hypothesis !== comparingWith.hypothesis ? "font-bold text-indigo-700" : "text-slate-500 italic"
-                      )}>
-                        "{hypothesis}"
-                      </p>
-                    </div>
+              <div className="flex-1 overflow-y-auto p-6 bg-slate-50/40 space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="p-4 rounded-xl bg-white border border-slate-200">
+                    <div className="text-xs font-semibold text-slate-500 mb-1">Saved Hypothesis</div>
+                    <p className="text-xs text-slate-600 italic leading-relaxed">"{comparingWith.hypothesis}"</p>
                   </div>
+                  <div
+                    className={cn(
+                      'p-4 rounded-xl border',
+                      hypothesis !== comparingWith.hypothesis
+                        ? 'bg-indigo-50/60 border-indigo-200 text-indigo-950'
+                        : 'bg-white border-slate-200'
+                    )}
+                  >
+                    <div className="text-xs font-semibold text-slate-500 mb-1">Current Draft Hypothesis</div>
+                    <p className="text-xs leading-relaxed font-medium text-slate-800">"{hypothesis}"</p>
+                  </div>
+                </div>
 
-                  {/* Code Diff Row */}
-                  <div className="space-y-6">
-                    <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 border-b border-slate-100 pb-2 flex items-center gap-2">
-                      <Code size={12} /> Prompt Template Line-by-Line Code Diff
-                    </div>
-                    {variants.map((v, i) => {
-                      const legacyV = comparingWith.variants?.find((lv: any) => lv.id === v.id) || comparingWith.variants?.[i];
-                      const isChanged = v.prompt_template !== legacyV?.prompt_template;
-                      return (
-                        <div key={v.id} className="space-y-2">
-                          <div className="flex justify-between items-center">
-                            <span className="text-[10px] font-extrabold uppercase text-slate-700 tracking-wider">
-                              Variant {v.id}: {v.label} Comparison
-                            </span>
-                            {isChanged ? (
-                              <span className="px-2 py-0.5 bg-indigo-100 border border-indigo-200 rounded text-[9px] font-black text-indigo-700 uppercase tracking-widest">
-                                MODIFIED
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 bg-slate-100 border border-slate-200 rounded text-[9px] font-black text-slate-400 uppercase tracking-widest">
-                                UNCHANGED
-                              </span>
-                            )}
-                          </div>
-                          <DiffLines legacy={legacyV?.prompt_template || ""} current={v.prompt_template} />
-                        </div>
-                      );
-                    })}
+                <div className="space-y-5">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-2 flex items-center gap-2">
+                    <Code size={13} /> Prompt Template Diff
                   </div>
+                  {variants.map((v, i) => {
+                    const legacyV =
+                      comparingWith.variants?.find((lv: any) => lv.id === v.id) || comparingWith.variants?.[i];
+                    const isChanged = v.prompt_template !== legacyV?.prompt_template;
+                    return (
+                      <div key={v.id} className="space-y-2">
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="font-bold text-slate-800">
+                            Variant {v.id}: {v.label}
+                          </span>
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded text-[11px] font-semibold',
+                              isChanged ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-500'
+                            )}
+                          >
+                            {isChanged ? 'Modified' : 'Unchanged'}
+                          </span>
+                        </div>
+                        <DiffLines legacy={legacyV?.prompt_template || ''} current={v.prompt_template} />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div className="p-6 border-t border-slate-100 bg-slate-50 flex gap-4">
-                <button 
+              <div className="p-5 border-t border-slate-200 bg-slate-50 flex gap-3">
+                <button
+                  type="button"
                   onClick={() => setComparingWith(null)}
-                  className="flex-1 py-3 rounded-xl border border-slate-200 hover:border-slate-300 text-slate-600 text-xs font-bold transition-all uppercase tracking-widest"
+                  className="flex-1 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
                 >
-                  Close Auditor
+                  Close Comparison
                 </button>
-                <button 
+                <button
+                  type="button"
                   onClick={() => {
                     handleRevert(comparingWith);
                     setComparingWith(null);
                   }}
-                  className="flex-1 py-3 rounded-xl bg-indigo-600 hover:bg-slate-900 text-white text-xs font-extrabold transition-all shadow-lg shadow-indigo-200 uppercase tracking-widest"
+                  className="flex-1 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
                 >
-                  Overwrite Draft with This version
+                  Restore Saved Version
                 </button>
               </div>
             </motion.div>
